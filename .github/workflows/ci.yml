@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      HUTCH_NO_UPDATE_CHECK: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      # Hutch is this project's package manager and task runner (see hutch.config.ts).
+      - name: Install Hutch
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL https://hutch.blackboard.sh/hutch/install.sh -o "$RUNNER_TEMP/hutch-install.sh"
+          sh "$RUNNER_TEMP/hutch-install.sh" --version 0.30.0 --no-modify-path
+          echo "$HOME/.hutch/bin" >> "$GITHUB_PATH"
+
+      - name: Install dependencies
+        run: hutch run install
+
+      # Projects the Electrobun devkit (incl. the Rust SDK path dependency) into .hutch/devkit.
+      - name: Sync Electrobun devkit
+        run: hutch electrobun sync
+
+      # Installs the minimal toolchain + clippy/rustfmt pinned in rust-toolchain.toml.
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Lint, format and typecheck
+        run: hutch run check
+
+      - name: Build
+        run: hutch run build
+
+      - name: Test
+        run: cargo test --locked
