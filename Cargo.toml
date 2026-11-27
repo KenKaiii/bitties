@@ -1,0 +1,28 @@
+[package]
+name = "bitties"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "main"
+path = "src/main.rs"
+
+[dependencies]
+electrobun = { path = ".hutch/devkit/rust-sdk" }
+getrandom = "=0.4.3"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+
+[profile.dev]
+opt-level = 2
+debug = 0
+
+[profile.release]
+opt-level = "z"
+strip = "symbols"

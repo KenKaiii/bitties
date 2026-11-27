@@ -1,0 +1,5 @@
+[toolchain]
+# Matches the Rust version Electrobun 2.0.7's devkit builds with.
+channel = "1.99"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

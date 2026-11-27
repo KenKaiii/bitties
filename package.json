@@ -1,0 +1,11 @@
+{
+	"name": "bitties",
+	"version": "0.0.1",
+	"private": true,
+	"description": "Bitties desktop app built with Electrobun",
+	"devDependencies": {
+		"@biomejs/biome": "2.6.9",
+		"@types/bun": "1.4.5",
+		"typescript": "7.0.2"
+	}
+}
