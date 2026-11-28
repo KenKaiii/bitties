@@ -28,6 +28,8 @@ objc2-foundation = { version = "=0.3.2", features = ["NSError", "NSFileManager",
 objc2-app-kit = { version = "=0.3.2", features = ["NSRunningApplication", "NSWorkspace"] }
 # Keys tab: API keys stored as Keychain generic passwords.
 security-framework = { version = "=3.7.0", default-features = false }
+# Keys tab: the reply block for the Touch ID / password check.
+block2 = "=0.6.2"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "=0.62.2", features = [
@@ -36,6 +38,7 @@ windows = { version = "=0.62.2", features = [
   "Globalization",
   "Graphics_Imaging",
   "Media_Ocr",
+  "Security_Credentials_UI",
   "Storage_Streams",
   "Win32_Foundation",
   "Win32_Graphics_Dwm",
@@ -61,6 +64,8 @@ windows = { version = "=0.62.2", features = [
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }
+# Keys tab: names the Windows Hello check's async result type.
+windows-future = "=0.3.2"
 # Dictation: Parakeet TDT 0.6B v3 (int8 ONNX) on the CPU.
 transcribe-rs = { version = "=0.3.12", features = ["onnx"] }
 # transcribe-rs 0.3.12 doesn't build against later ONNX Runtime release candidates.

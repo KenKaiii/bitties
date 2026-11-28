@@ -2,6 +2,17 @@
 
 An all-in-one toolbox for macOS and Windows 10/11. Each tab in the window is one tool. The tools below are described with their macOS hotkeys; [Windows](#windows) lists what differs there.
 
+## First run
+
+A short setup opens in the window the first time (and once for existing installs). It takes about a minute:
+
+1. **Hi**: meet the five Bitties.
+2. **Allow** (macOS): Accessibility, Input Monitoring, Screen Recording and Microphone. Each row turns green once it's allowed. Microphone shows macOS's own prompt; the others open the right pane of System Settings with a panel underneath to drag Bitties into the list. Screen Recording only works after a relaunch, so its row offers **Reopen**, and setup comes back on the same step.
+3. **Shortcuts** (macOS): **Fix it** turns off the macOS ⇧⌘4/⇧⌘5 screenshot shortcuts and sets "Press globe key to" to Do Nothing. If macOS doesn't take the change, the row links to Keyboard settings instead. It also shows whether Apple's speech model is ready.
+4. **Try it**: a real dictation and a real ⇧⌘4 tick their rows.
+
+On Windows the middle steps are one: **Set up dictation**, with the microphone setting and the speech model download (670 MB, with progress; you can carry on while it runs). Progress is saved in `setup.json` in Bitties' app data folder, and you can go back or skip the optional steps. Bitties no longer shows permission prompts at launch: setup asks for them, and a tool that needs one asks the first time you use it.
+
 ## Tools
 
 Closing the window doesn't quit Bitties: it stays in the Dock with its hotkeys and dictation working. Click the Dock icon to bring the window back, and press ⌘Q to quit.

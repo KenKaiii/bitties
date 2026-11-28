@@ -36,6 +36,7 @@ thread_local! {
 static MODEL_DIR: OnceLock<PathBuf> = OnceLock::new();
 static TIDY: AtomicBool = AtomicBool::new(false);
 static DOWNLOADING: AtomicBool = AtomicBool::new(false);
+static DOWNLOAD_FAILED: AtomicBool = AtomicBool::new(false);
 // Loaded once and kept; whoever needs it first loads it while holding the lock.
 static ENGINE: Mutex<Option<ParakeetModel>> = Mutex::new(None);
 
@@ -70,6 +71,29 @@ fn warm_up() {
     }
 }
 
+/// Setup's Download button; a model that's already there just reports ready.
+pub fn download() {
+    let Some(dir) = MODEL_DIR.get() else { return };
+    if manifest::is_ready(dir) {
+        emit("ready");
+        return;
+    }
+    start_download(dir.clone());
+}
+
+/// missing, preparing (downloading), ready or failed, for setup's speech model row.
+pub fn speech_state() -> &'static str {
+    if DOWNLOADING.load(Ordering::Acquire) {
+        "preparing"
+    } else if MODEL_DIR.get().is_some_and(|dir| manifest::is_ready(dir)) {
+        "ready"
+    } else if DOWNLOAD_FAILED.load(Ordering::Acquire) {
+        "failed"
+    } else {
+        "missing"
+    }
+}
+
 // Fetches the model in the background; holding Ctrl+Win again while it runs just shows progress.
 fn start_download(dir: PathBuf) {
     if DOWNLOADING.swap(true, Ordering::AcqRel) {
@@ -85,12 +109,14 @@ fn start_download(dir: PathBuf) {
         let result = model::download(&dir, &|done, total| {
             let percent = done * 100 / total.max(1);
             if last.swap(percent, Ordering::Relaxed) != percent {
+                emit_text("model", &format!("{done} {total}"));
                 emit_text(
                     "preparing",
                     &format!("Downloading the speech model: {percent}%"),
                 );
             }
         });
+        DOWNLOAD_FAILED.store(result.is_err(), Ordering::Release);
         DOWNLOADING.store(false, Ordering::Release);
         match result {
             Ok(()) => {

@@ -13,6 +13,25 @@ export interface KeysHandlers {
 }
 
 const NO_BRIDGE = "Can't reach the app. Try restarting Bitties.";
+// Rust asks for Touch ID, the password or Windows Hello after this long without Keys; the page hides its list too.
+const IDLE_MS = 60 * 60 * 1000;
+// Rust starts a locked error with one of these; "nohello" means Windows Hello isn't set up.
+const LOCK_PREFIX = /^(locked|nohello):/;
+
+class LockedError extends Error {
+	constructor(
+		text: string,
+		readonly needsHello = false,
+	) {
+		super(text);
+	}
+}
+
+function lockedError(text: string): LockedError | null {
+	const match = LOCK_PREFIX.exec(text);
+	if (!match) return null;
+	return new LockedError(text.slice(match[0].length), match[1] === "nohello");
+}
 const MASK = "••••••••••••";
 const COPY_ICON =
 	'<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>';
@@ -100,6 +119,10 @@ export function setupKeys(send: Send, react: React = () => {}) {
 	const empty = byId("keys-empty");
 	const list = byId<HTMLUListElement>("keys-list");
 	const status = byId("keys-status");
+	const lockedBox = byId("keys-locked");
+	const lockedText = byId("keys-locked-text");
+	const unlockButton = byId<HTMLButtonElement>("keys-unlock");
+	const helloButton = byId<HTMLButtonElement>("keys-hello");
 
 	let view: View = "mine";
 	let entries: Entry[] = [];
@@ -109,6 +132,8 @@ export function setupKeys(send: Send, react: React = () => {}) {
 	// Row ids (entryId) for the one confirming a delete and the one showing Show / Edit / Delete.
 	let confirmingDelete: string | null = null;
 	let expanded: string | null = null;
+	// Set while Rust refused to open Keys; the list stays hidden until Unlock succeeds.
+	let locked: LockedError | null = null;
 	const revealed = new Map<string, string>();
 	const busy = new Set<string>();
 
@@ -159,10 +184,16 @@ export function setupKeys(send: Send, react: React = () => {}) {
 		);
 		// While the form is open it is the whole panel; the list comes back when it closes.
 		const formOpen = !form.hidden;
-		search.hidden = formOpen || (loaded && entries.length === 0);
-		list.hidden = formOpen;
+		const isLocked = locked !== null && !formOpen;
+		lockedBox.hidden = !isLocked;
+		if (locked) {
+			lockedText.textContent = locked.message;
+			helloButton.hidden = !locked.needsHello;
+		}
+		search.hidden = formOpen || isLocked || (loaded && entries.length === 0);
+		list.hidden = formOpen || isLocked;
 		list.replaceChildren(...(view === "clients" ? renderGroups(shown) : shown.map(renderRow)));
-		if (formOpen) {
+		if (formOpen || isLocked) {
 			empty.hidden = true;
 		} else if (!loaded) {
 			empty.hidden = false;
@@ -277,6 +308,7 @@ export function setupKeys(send: Send, react: React = () => {}) {
 			.then((next) => {
 				// A switch while the Keychain answered: the newer view's own refresh wins.
 				if (asked !== view) return;
+				locked = null;
 				entries = next;
 				loaded = true;
 				const ids = new Set(entries.map(entryId));
@@ -295,6 +327,10 @@ export function setupKeys(send: Send, react: React = () => {}) {
 			})
 			.catch((err) => {
 				if (asked !== view) return;
+				if (err instanceof LockedError) {
+					lock(err);
+					return;
+				}
 				loaded = true;
 				entries = [];
 				render();
@@ -314,7 +350,10 @@ export function setupKeys(send: Send, react: React = () => {}) {
 			.then(() => {
 				if (status.textContent === `Waiting for the ${words.store}…`) show("");
 			})
-			.catch((err) => show(message(err), "error"))
+			.catch((err) => {
+				if (err instanceof LockedError) lock(err);
+				else show(message(err), "error");
+			})
 			.finally(() => {
 				busy.delete(id);
 				render();
@@ -516,6 +555,42 @@ export function setupKeys(send: Send, react: React = () => {}) {
 		});
 	}
 
+	let idleTimer = 0;
+
+	function lock(err: LockedError) {
+		window.clearTimeout(idleTimer);
+		locked = err;
+		entries = [];
+		loaded = true;
+		revealed.clear();
+		confirmingDelete = null;
+		expanded = null;
+		closeForm();
+		show("");
+		render();
+	}
+
+	// Each answer from Rust restarts the hour; when it runs out the page locks before Rust would.
+	function stayUnlocked() {
+		window.clearTimeout(idleTimer);
+		idleTimer = window.setTimeout(
+			() =>
+				lock(new LockedError(`Keys locked after an hour away. Unlock them with ${words.unlock}.`)),
+			IDLE_MS,
+		);
+	}
+
+	unlockButton.addEventListener("click", () => {
+		unlockButton.disabled = true;
+		unlockButton.textContent = "Unlocking…";
+		refresh().finally(() => {
+			unlockButton.disabled = false;
+			unlockButton.textContent = "Unlock";
+			if (!locked) search.focus();
+		});
+	});
+	helloButton.addEventListener("click", () => send({ action: "perm-open", id: "hello" }));
+
 	let visible = false;
 	function setVisible(next: boolean) {
 		if (next === visible) return;
@@ -539,8 +614,13 @@ export function setupKeys(send: Send, react: React = () => {}) {
 			if (!waiting) return;
 			pending.delete(req);
 			window.clearTimeout(waiting.timer);
-			if (ok) waiting.resolve(result);
-			else waiting.reject(new Error(typeof result === "string" ? result : "Something went wrong."));
+			if (ok) {
+				stayUnlocked();
+				waiting.resolve(result);
+				return;
+			}
+			const text = typeof result === "string" ? result : "Something went wrong.";
+			waiting.reject(lockedError(text) ?? new Error(text));
 		},
 	};
 

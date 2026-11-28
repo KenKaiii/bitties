@@ -8,6 +8,7 @@
 </head>
 <body>
     <div class="titlebar electrobun-webkit-app-region-drag">
+        <p class="setup-dots" id="setup-dots" hidden></p>
         <!-- Each tab's main control lives up here, right-aligned; data-for-panel shows it with its tab. -->
         <button class="secondary small electrobun-webkit-app-region-no-drag" type="button" id="take-screenshot" data-for-panel="panel-screenshot">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
@@ -30,6 +31,248 @@
     </div>
 
     <main>
+        <section class="panel panel-scroll setup" id="setup" aria-labelledby="setup-title" hidden>
+            <div class="setup-step" data-step="hi">
+                <header class="head">
+                    <h1 id="setup-title" tabindex="-1">Hi, we're the Bitties</h1>
+                    <p class="setup-lead">Five little tools, one window. Setup takes about a minute.</p>
+                </header>
+                <ul class="rows setup-rows">
+                    <li class="setup-row">
+                        <span class="setup-bitty awake" data-bitty="snap"></span>
+                        <span class="row-text">
+                            <span class="row-label">Snap</span>
+                            <span class="row-desc">Screenshots, text and colours from the screen</span>
+                        </span>
+                    </li>
+                    <li class="setup-row">
+                        <span class="setup-bitty awake" data-bitty="hum"></span>
+                        <span class="row-text">
+                            <span class="row-label">Hum</span>
+                            <span class="row-desc" data-win="Hold Ctrl+Win and talk; Hum types it for you">Hold fn and talk; Hum types it for you</span>
+                        </span>
+                    </li>
+                    <li class="setup-row">
+                        <span class="setup-bitty awake" data-bitty="flip"></span>
+                        <span class="row-text">
+                            <span class="row-label">Flip</span>
+                            <span class="row-desc">Quick switches like keep awake and dark mode</span>
+                        </span>
+                    </li>
+                    <li class="setup-row">
+                        <span class="setup-bitty awake" data-bitty="dusty"></span>
+                        <span class="row-text">
+                            <span class="row-label">Dusty</span>
+                            <span class="row-desc" data-win="Finds what's slowing your PC down">Finds what's slowing your Mac down</span>
+                        </span>
+                    </li>
+                    <li class="setup-row">
+                        <span class="setup-bitty awake" data-bitty="kee"></span>
+                        <span class="row-text">
+                            <span class="row-label">Kee</span>
+                            <span class="row-desc" data-win="Keeps your API keys in Credential Manager">Keeps your API keys in the Keychain</span>
+                        </span>
+                    </li>
+                </ul>
+                <div class="setup-foot">
+                    <span></span>
+                    <div class="setup-foot-end">
+                        
+                        <button class="primary setup-go" type="button" data-nav="next">Let's go</button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="setup-step" data-step="allow" hidden>
+                <header class="head">
+                    <h1 tabindex="-1">Let Bitties help</h1>
+                    <p class="setup-lead">macOS asks before an app can see keys, the screen or the mic. Bitties only uses them when you call on it.</p>
+                </header>
+                <ul class="rows setup-rows">
+                    <li class="setup-row" data-row="accessibility">
+                        <span class="setup-bitty" data-bitty="flip"></span>
+                        <span class="row-text">
+                            <span class="row-label">Accessibility</span>
+                            <span class="row-desc" data-desc>Hotkeys and pasting</span>
+                        </span>
+                        <span class="setup-act">
+                            <button class="secondary small" type="button" data-act="main">Allow</button>
+                            <span class="ok-mark" hidden><span class="ok-dot"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 12.5 4 4 8-9"/></svg></span>Allowed</span>
+                        </span>
+                    </li>
+                    <li class="setup-row" data-row="input">
+                        <span class="setup-bitty" data-bitty="kee"></span>
+                        <span class="row-text">
+                            <span class="row-label">Input Monitoring</span>
+                            <span class="row-desc" data-desc>Hold fn to talk</span>
+                        </span>
+                        <span class="setup-act">
+                            <button class="secondary small" type="button" data-act="main">Allow</button>
+                            <span class="ok-mark" hidden><span class="ok-dot"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 12.5 4 4 8-9"/></svg></span>Allowed</span>
+                        </span>
+                    </li>
+                    <li class="setup-row" data-row="screen">
+                        <span class="setup-bitty" data-bitty="snap"></span>
+                        <span class="row-text">
+                            <span class="row-label">Screen Recording</span>
+                            <span class="row-desc" data-desc>Screenshots, text and recordings</span>
+                        </span>
+                        <span class="setup-act">
+                            <button class="secondary small" type="button" data-act="main">Allow</button>
+                            <span class="ok-mark" hidden><span class="ok-dot"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 12.5 4 4 8-9"/></svg></span>Allowed</span>
+                        </span>
+                    </li>
+                    <li class="setup-row" data-row="mic">
+                        <span class="setup-bitty" data-bitty="hum"></span>
+                        <span class="row-text">
+                            <span class="row-label">Microphone</span>
+                            <span class="row-desc" data-desc>Dictation</span>
+                        </span>
+                        <span class="setup-act">
+                            <button class="secondary small" type="button" data-act="main">Allow</button>
+                            <span class="ok-mark" hidden><span class="ok-dot"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 12.5 4 4 8-9"/></svg></span>Allowed</span>
+                        </span>
+                    </li>
+                </ul>
+                <p class="status setup-status" data-status role="status" aria-live="polite"></p>
+                <div class="setup-foot">
+                    <button class="link" type="button" data-nav="back">Back</button>
+                    <div class="setup-foot-end">
+                        
+                        <button class="primary setup-go" type="button" data-nav="next">Continue</button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="setup-step" data-step="shortcuts" hidden>
+                <header class="head">
+                    <h1 tabindex="-1">Clear the way</h1>
+                    <p class="setup-lead">macOS keeps ⇧⌘4, ⇧⌘5 and the globe key for itself. Hand them to Bitties.</p>
+                </header>
+                <ul class="rows setup-rows">
+                    <li class="setup-row" data-row="screenshots">
+                        <span class="setup-bitty" data-bitty="snap"></span>
+                        <span class="row-text">
+                            <span class="row-label">Free up ⇧⌘4 and ⇧⌘5</span>
+                            <span class="row-desc" data-desc>Turns off the macOS screenshot shortcuts</span><button class="link small setup-fallback" type="button" data-act="settings" hidden>Open Settings</button>
+                        </span>
+                        <span class="setup-act">
+                            <button class="secondary small" type="button" data-act="main">Fix it</button>
+                            <span class="ok-mark" hidden><span class="ok-dot"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 12.5 4 4 8-9"/></svg></span>Done</span>
+                        </span>
+                    </li>
+                    <li class="setup-row" data-row="globe">
+                        <span class="setup-bitty" data-bitty="kee"></span>
+                        <span class="row-text">
+                            <span class="row-label">fn for dictation</span>
+                            <span class="row-desc" data-desc>Sets “Press globe key to” to Do Nothing</span><button class="link small setup-fallback" type="button" data-act="settings" hidden>Open Settings</button>
+                        </span>
+                        <span class="setup-act">
+                            <button class="secondary small" type="button" data-act="main">Fix it</button>
+                            <span class="ok-mark" hidden><span class="ok-dot"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 12.5 4 4 8-9"/></svg></span>Done</span>
+                        </span>
+                    </li>
+                    <li class="setup-row" data-row="speech">
+                        <span class="setup-bitty" data-bitty="hum"></span>
+                        <span class="row-text">
+                            <span class="row-label">Apple's speech model</span>
+                            <span class="row-desc" data-desc>Checking…</span>
+                        </span>
+                        <span class="setup-act">
+                            
+                            <span class="ok-mark" hidden><span class="ok-dot"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 12.5 4 4 8-9"/></svg></span>Ready</span>
+                        </span>
+                    </li>
+                </ul>
+                <p class="status setup-status" data-status role="status" aria-live="polite"></p>
+                <div class="setup-foot">
+                    <button class="link" type="button" data-nav="back">Back</button>
+                    <div class="setup-foot-end">
+                        <button class="link" type="button" data-nav="skip">Skip for now</button>
+                        <button class="primary setup-go" type="button" data-nav="next">Continue</button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="setup-step" data-step="dictation" hidden>
+                <header class="head">
+                    <h1 tabindex="-1">Set up dictation</h1>
+                    <p class="setup-lead">Hold Ctrl+Win and talk, and Bitties types it for you. The speech model runs on this PC.</p>
+                </header>
+                <ul class="rows setup-rows">
+                    <li class="setup-row" data-row="mic">
+                        <span class="setup-bitty" data-bitty="hum"></span>
+                        <span class="row-text">
+                            <span class="row-label">Microphone</span>
+                            <span class="row-desc" data-desc>Checking…</span>
+                        </span>
+                        <span class="setup-act">
+                            <button class="secondary small" type="button" data-act="main">Open Settings</button>
+                            <span class="ok-mark" hidden><span class="ok-dot"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 12.5 4 4 8-9"/></svg></span>Allowed</span>
+                        </span>
+                    </li>
+                    <li class="setup-row" data-row="model">
+                        <span class="setup-bitty" data-bitty="dusty"></span>
+                        <span class="row-text">
+                            <span class="row-label">Speech model</span>
+                            <span class="row-desc" data-desc>670 MB, just once</span><progress class="meter-bar setup-progress" max="1" value="0" aria-label="Speech model download" hidden></progress>
+                        </span>
+                        <span class="setup-act">
+                            <button class="secondary small" type="button" data-act="main">Download (670 MB)</button>
+                            <span class="ok-mark" hidden><span class="ok-dot"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 12.5 4 4 8-9"/></svg></span>Ready</span>
+                        </span>
+                    </li>
+                </ul>
+                <p class="status setup-status" data-status role="status" aria-live="polite"></p>
+                <div class="setup-foot">
+                    <button class="link" type="button" data-nav="back">Back</button>
+                    <div class="setup-foot-end">
+                        
+                        <button class="primary setup-go" type="button" data-nav="next">Continue</button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="setup-step" data-step="try" hidden>
+                <header class="head">
+                    <h1 tabindex="-1">Try it</h1>
+                    <p class="setup-lead">Two quick ones, then you're done.</p>
+                </header>
+                <ul class="rows setup-rows">
+                    <li class="setup-row" data-row="talk">
+                        <span class="setup-bitty" data-bitty="hum"></span>
+                        <span class="row-text">
+                            <span class="row-label" data-win="Hold Ctrl+Win and say something">Hold fn and say something</span>
+                            <span class="row-desc" data-desc>Let go and it's typed and copied</span>
+                        </span>
+                        <span class="setup-act">
+                            <span class="wave setup-wave" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></span>
+                            <span class="ok-mark" hidden><span class="ok-dot"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 12.5 4 4 8-9"/></svg></span>Done</span>
+                        </span>
+                    </li>
+                    <li class="setup-row" data-row="shot">
+                        <span class="setup-bitty" data-bitty="snap"></span>
+                        <span class="row-text">
+                            <span class="row-label" data-win="Press Ctrl+Shift+4">Press ⇧⌘4</span>
+                            <span class="row-desc" data-desc>Drag over anything; Esc cancels</span>
+                        </span>
+                        <span class="setup-act">
+                            <p class="keycaps small-caps"><kbd data-key="shift">⇧</kbd><kbd data-key="cmd">⌘</kbd><kbd data-key="4">4</kbd></p>
+                            <span class="ok-mark" hidden><span class="ok-dot"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 12.5 4 4 8-9"/></svg></span>Done</span>
+                        </span>
+                    </li>
+                </ul>
+                <p class="hint setup-close" data-win="Closing the window keeps Bitties by the clock. Click its icon there to come back.">Closing the window keeps Bitties in the Dock. Click its icon to come back.</p>
+                <div class="setup-foot">
+                    <button class="link" type="button" data-nav="back">Back</button>
+                    <div class="setup-foot-end">
+                        
+                        <button class="primary setup-go" type="button" data-nav="done">Done</button>
+                    </div>
+                </div>
+            </div>
+        </section>
+
         <section class="panel panel-scroll" role="tabpanel" id="panel-screenshot" aria-labelledby="tab-screenshot">
             <header class="head head-bar">
                 <h1>Capture</h1>
@@ -332,6 +575,13 @@
             <input class="field keys-search" type="search" id="keys-search" placeholder="Search keys" autocomplete="off" spellcheck="false" aria-controls="keys-list">
 
             <p class="clean-empty" id="keys-empty">Loading your keys…</p>
+            <div class="keys-locked" id="keys-locked" hidden>
+                <p class="keys-locked-text" id="keys-locked-text">Keys are locked.</p>
+                <div class="keys-locked-actions">
+                    <button class="primary" type="button" id="keys-unlock">Unlock</button>
+                    <button class="secondary" type="button" id="keys-hello" hidden>Set up Windows Hello</button>
+                </div>
+            </div>
             <ul class="keys-list" id="keys-list" aria-label="Saved keys"></ul>
         </section>
     </main>

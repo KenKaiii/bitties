@@ -1,5 +1,6 @@
 import { type CleanHandlers, setupClean } from "./clean";
 import { type KeysHandlers, setupKeys } from "./keys";
+import { type SetupHandlers, setupOnboarding } from "./onboarding";
 import { applyPlatform, isWindows, primaryKey, words } from "./platform";
 
 type ScreenshotStatus =
@@ -37,7 +38,7 @@ type DictationEvent =
 type UtilityStates = Record<string, boolean | null>;
 type Tone = "neutral" | "success" | "error";
 
-interface BittiesHandlers extends CleanHandlers, KeysHandlers {
+interface BittiesHandlers extends CleanHandlers, KeysHandlers, SetupHandlers {
 	onScreenshot: (status: ScreenshotStatus, message: string) => void;
 	onUtilities: (states: UtilityStates) => void;
 	onUtilityError: (id: string, message: string) => void;
@@ -489,9 +490,22 @@ setupCaptureMore();
 const utilities = setupUtilities();
 const clean = setupClean(sendToHost, react);
 const keys = setupKeys(sendToHost, react);
+const onScreenshot = setupScreenshot();
+const onDictation = setupDictation();
+// Setup's Try it step watches the same dictation and screenshot events as the tabs.
+let onboarding: ReturnType<typeof setupOnboarding> | null = null;
 window.bitties = {
-	onScreenshot: setupScreenshot(),
-	onDictation: setupDictation(),
+	onScreenshot(status, message) {
+		onScreenshot(status, message);
+		onboarding?.onScreenshot(status);
+	},
+	onDictation(event, text, pasted) {
+		onDictation(event, text, pasted);
+		onboarding?.onDictation(event, text);
+	},
+	onSetup: () => {},
+	onPerms: () => {},
+	onModel: () => {},
 	onKeysHeld: setupKeycaps(),
 	onPrefs: setupPrefs(),
 	onStyleKit: setupStyleKit(),
@@ -511,3 +525,5 @@ setupTabs((panelId) => {
 	}
 	keys.setVisible(panelId === "panel-keys");
 });
+onboarding = setupOnboarding(sendToHost);
+Object.assign(window.bitties, onboarding.handlers);

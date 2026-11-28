@@ -110,7 +110,10 @@ enum PlainPaste {
 
 // Sends ⌘V to whatever app has focus; needs Accessibility permission.
 func pasteIntoFrontApp() -> Bool {
-    guard AXIsProcessTrusted() else { return false }
+    guard AXIsProcessTrusted() else {
+        Permissions.askOnce("accessibility")
+        return false
+    }
     let source = CGEventSource(stateID: .combinedSessionState)
     let vKey: CGKeyCode = 9
     guard let down = CGEvent(keyboardEventSource: source, virtualKey: vKey, keyDown: true),

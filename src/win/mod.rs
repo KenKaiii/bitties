@@ -325,6 +325,8 @@ enum Command {
     PastePlain,
     PickColour,
     Sound(audio::Sound),
+    Perms,
+    ModelDownload,
 }
 
 // The Swift helper's command set; `nudge-cursor` only matters to macOS's screencapture.
@@ -338,6 +340,8 @@ fn parse(line: &str) -> Option<Command> {
         "pick-colour" => Command::PickColour,
         "sound open" => Command::Sound(audio::Sound::Open),
         "sound soft" => Command::Sound(audio::Sound::Soft),
+        "perms" => Command::Perms,
+        "model-download" => Command::ModelDownload,
         _ => {
             if let Some(path) = line.strip_prefix("ocr ") {
                 Command::Ocr(PathBuf::from(path))
@@ -371,7 +375,19 @@ fn run(command: Command) {
         Command::PastePlain => clipboard::paste_plain(),
         Command::PickColour => colour::pick(),
         Command::Sound(sound) => audio::play(sound),
+        Command::Perms => emit_text("perms", &perms_json()),
+        Command::ModelDownload => dictate::download(),
     }
+}
+
+// Setup's rows: Windows has no microphone prompt for desktop apps, and the speech model is a download.
+fn perms_json() -> String {
+    let mic = if audio::mic_allowed() {
+        "allowed"
+    } else {
+        "denied"
+    };
+    serde_json::json!({ "mic": mic, "speech": dictate::speech_state() }).to_string()
 }
 
 #[cfg(test)]
@@ -403,6 +419,8 @@ mod tests {
         );
         assert_eq!(parse("set-link nope https://a"), None);
         assert_eq!(parse("sound soft"), Some(Command::Sound(Sound::Soft)));
+        assert_eq!(parse("perms"), Some(Command::Perms));
+        assert_eq!(parse("model-download"), Some(Command::ModelDownload));
         assert_eq!(parse("nudge-cursor"), None);
         assert_eq!(parse("garbage"), None);
     }

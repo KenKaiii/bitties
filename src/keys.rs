@@ -3,7 +3,19 @@
 // another (account = client, SEPARATOR, name).
 // The Keychain is the only store; listing reads names only, never the secrets.
 
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, SystemTime};
+
 use serde_json::{Value, json};
+
+// After an hour without using Keys, the device asks for Touch ID, the password or Windows Hello again.
+const IDLE: Duration = Duration::from_hours(1);
+// The page shows its locked view for errors starting with these; the rest is the message.
+const LOCKED: &str = "locked:";
+#[cfg_attr(not(windows), allow(dead_code))]
+const NO_HELLO: &str = "nohello:";
+// Wall-clock time, because Instant stops while a Mac sleeps.
+static LAST_USED: Mutex<Option<SystemTime>> = Mutex::new(None);
 
 const MAX_NAME_CHARS: usize = 100;
 // Joins client and key name in a client key's account; names can't contain control characters.
@@ -35,7 +47,145 @@ trait Backend {
 }
 
 pub fn handle(op: &str, args: &Value) -> Result<Value, String> {
+    {
+        // Held through the prompt, so requests arriving together ask only once.
+        let mut last = LAST_USED.lock().unwrap_or_else(PoisonError::into_inner);
+        if needs_unlock(*last, SystemTime::now()) {
+            device::confirm()?;
+        }
+        *last = Some(SystemTime::now());
+    }
     run(&mut Keychain, op, args)
+}
+
+// Never unlocked this launch, idle an hour or more, or the clock went backwards.
+fn needs_unlock(last: Option<SystemTime>, now: SystemTime) -> bool {
+    last.is_none_or(|last| !matches!(now.duration_since(last), Ok(idle) if idle < IDLE))
+}
+
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+fn locked() -> String {
+    let how = if cfg!(windows) {
+        "Windows Hello"
+    } else {
+        "Touch ID or your password"
+    };
+    format!("{LOCKED}Keys are locked. Unlock them with {how}.")
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod device {
+    use std::sync::mpsc;
+
+    use block2::RcBlock;
+    use objc2::msg_send;
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyClass, AnyObject, Bool};
+    use objc2_foundation::{NSError, NSString};
+
+    use super::{LOCKED, locked};
+
+    #[link(name = "LocalAuthentication", kind = "framework")]
+    unsafe extern "C" {}
+
+    // LAPolicyDeviceOwnerAuthentication: Touch ID or Apple Watch, falling back to the login password.
+    const DEVICE_OWNER: isize = 2;
+    const PASSCODE_NOT_SET: isize = -5;
+
+    pub fn confirm() -> Result<(), String> {
+        let class = AnyClass::get(c"LAContext").ok_or_else(locked)?;
+        // SAFETY: +new on LAContext returns an owned, initialised context.
+        let context: Retained<AnyObject> = unsafe { msg_send![class, new] };
+        let (sender, answer) = mpsc::channel();
+        let reply = RcBlock::new(move |ok: Bool, error: *mut NSError| {
+            // SAFETY: LocalAuthentication passes nil or a valid NSError for the length of the call.
+            let code = unsafe { error.as_ref() }.map_or(0, NSError::code);
+            let _ = sender.send((ok.as_bool(), code));
+        });
+        let reason = NSString::from_str("unlock your API keys");
+        // SAFETY: the selector takes an LAPolicy (NSInteger), an NSString and a (BOOL, NSError *) block,
+        // which LocalAuthentication copies; the context lives until the reply arrives below.
+        unsafe {
+            let (): () = msg_send![&*context, evaluatePolicy: DEVICE_OWNER, localizedReason: &*reason, reply: &*reply];
+        }
+        match answer.recv() {
+            Ok((true, _)) => Ok(()),
+            Ok((false, PASSCODE_NOT_SET)) => Err(format!(
+                "{LOCKED}Set a login password for this Mac to unlock Keys."
+            )),
+            _ => Err(locked()),
+        }
+    }
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod device {
+    use windows::Security::Credentials::UI::{
+        UserConsentVerificationResult, UserConsentVerifier, UserConsentVerifierAvailability,
+    };
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::System::WinRT::IUserConsentVerifierInterop;
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    use windows::core::{HSTRING, factory};
+    use windows_future::IAsyncOperation;
+
+    use super::{LOCKED, NO_HELLO, locked};
+
+    pub fn confirm() -> Result<(), String> {
+        crate::win::init_thread(false);
+        let available = UserConsentVerifier::CheckAvailabilityAsync()
+            .and_then(|check| check.join())
+            .map_err(|_| locked())?;
+        match available {
+            UserConsentVerifierAvailability::Available => {}
+            UserConsentVerifierAvailability::DisabledByPolicy => {
+                return Err(format!(
+                    "{LOCKED}Windows Hello is turned off on this PC, so Keys can't be unlocked."
+                ));
+            }
+            UserConsentVerifierAvailability::DeviceBusy => return Err(locked()),
+            _ => {
+                return Err(format!(
+                    "{NO_HELLO}Keys unlock with Windows Hello. Set up a PIN, fingerprint or face first."
+                ));
+            }
+        }
+        let interop: IUserConsentVerifierInterop =
+            factory::<UserConsentVerifier, IUserConsentVerifierInterop>().map_err(|_| locked())?;
+        let window = owner_window().ok_or_else(locked)?;
+        // SAFETY: a live window handle and a message string Windows copies.
+        let request: IAsyncOperation<UserConsentVerificationResult> = unsafe {
+            interop
+                .RequestVerificationForWindowAsync(window, &HSTRING::from("Unlock your API keys"))
+        }
+        .map_err(|_| locked())?;
+        match request.join() {
+            Ok(UserConsentVerificationResult::Verified) => Ok(()),
+            _ => Err(locked()),
+        }
+    }
+
+    // The prompt sits over Bitties' window when it's in front, else over the helper's own window.
+    fn owner_window() -> Option<HWND> {
+        // SAFETY: plain queries about the foreground window; the pid is written into a local.
+        let front = unsafe {
+            let front = GetForegroundWindow();
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(front, Some(&raw mut pid));
+            (!front.is_invalid() && pid == GetCurrentProcessId()).then_some(front)
+        };
+        front.or_else(crate::win::helper_hwnd)
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+mod device {
+    pub fn confirm() -> Result<(), String> {
+        Ok(())
+    }
 }
 
 // Where a key lives: `client` present means a client key, absent or null means one of yours.
@@ -820,5 +970,22 @@ mod tests {
         run(&mut store, "delete", &json!({ "name": "A" })).unwrap();
         assert_eq!(run(&mut store, "list", &Value::Null), Ok(json!(["b"])));
         assert!(run(&mut store, "nope", &Value::Null).is_err());
+    }
+
+    #[test]
+    fn unlock_is_asked_after_an_hour_idle() {
+        use super::{IDLE, needs_unlock};
+        use std::time::{Duration, SystemTime};
+        let now = SystemTime::now();
+        assert!(needs_unlock(None, now));
+        assert!(!needs_unlock(Some(now), now));
+        assert!(!needs_unlock(
+            Some(now - IDLE + Duration::from_secs(1)),
+            now
+        ));
+        assert!(needs_unlock(Some(now - IDLE), now));
+        assert!(needs_unlock(Some(now - Duration::from_hours(8)), now));
+        // A clock set backwards locks rather than trusting the old time.
+        assert!(needs_unlock(Some(now + Duration::from_secs(60)), now));
     }
 }

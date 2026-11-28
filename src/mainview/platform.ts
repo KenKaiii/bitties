@@ -1,7 +1,9 @@
 // The OS the page runs on, and the words and keycaps that differ between macOS and Windows.
 // On Windows, Ctrl stands in for ⌘ and holding Ctrl+Win stands in for fn.
 
-export const isWindows = /\bWindows\b/.test(navigator.userAgent);
+// `?platform=win32` lets the setup preview show the Windows steps in any browser.
+const forced = new URLSearchParams(location.search).get("platform");
+export const isWindows = forced ? forced === "win32" : /\bWindows\b/.test(navigator.userAgent);
 
 export const words = isWindows
 	? {
@@ -9,6 +11,7 @@ export const words = isWindows
 			paste: "Ctrl+V",
 			record: "Ctrl+Alt+Shift+5",
 			store: "Credential Manager",
+			unlock: "Windows Hello",
 			model: "Downloading the speech model…",
 			notPasted:
 				"Copied. Paste it with Ctrl+V; apps running as administrator can't receive Bitties' paste.",
@@ -19,6 +22,7 @@ export const words = isWindows
 			paste: "⌘V",
 			record: "⌥⇧⌘5",
 			store: "Keychain",
+			unlock: "Touch ID or your password",
 			model: "Downloading Apple's speech model…",
 			notPasted: "Copied. Allow Bitties under Accessibility to paste automatically.",
 			utilityError: "That didn't work. Check Bitties' permissions in System Settings.",

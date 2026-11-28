@@ -19,6 +19,9 @@
 	--accent-strong: oklch(50% 0.17 35);
 	--accent-ink: oklch(96% 0.014 80);
 	--shadow: 0 12px 32px oklch(24% 0.03 55 / 0.16);
+	/* Setup's "allowed" green, warmed toward the paper's hue. */
+	--ok: oklch(52% 0.12 150);
+	--ok-ink: oklch(97% 0.012 80);
 
 	--font: "Bricolage Grotesque", -apple-system, sans-serif;
 	--mono: ui-monospace, "SF Mono", Menlo, monospace;
@@ -45,6 +48,8 @@
 		--accent-strong: oklch(74% 0.14 38);
 		--accent-ink: oklch(20% 0.02 45);
 		--shadow: 0 12px 32px oklch(8% 0.01 60 / 0.5);
+		--ok: oklch(74% 0.13 150);
+		--ok-ink: oklch(20% 0.02 45);
 	}
 }
 
@@ -78,7 +83,12 @@ body {
 	cursor: default;
 }
 
-:focus-visible {
+:focus {
+	outline: none;
+}
+
+/* Only controls get a focus ring; pages, panels and headings never do. */
+:is(button, a[href], input, select, textarea, summary, [role="tab"]):focus-visible {
 	outline: 2px solid var(--accent);
 	outline-offset: 2px;
 }
@@ -505,6 +515,12 @@ kbd.down {
 	background: var(--line-strong);
 	transform: scaleY(0.1);
 	transition: transform 160ms var(--ease);
+}
+
+.setup-wave span {
+	width: 4px;
+	height: 24px;
+	border-radius: 2px;
 }
 
 .wave.on span {
@@ -1100,6 +1116,30 @@ kbd.down {
 	flex: none;
 }
 
+.keys-locked {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 16px;
+	margin-top: 8px;
+	animation: fade-in var(--med) var(--ease);
+}
+
+.keys-locked[hidden] {
+	display: none;
+}
+
+.keys-locked-text {
+	margin: 0;
+	color: var(--muted);
+	font-size: 14px;
+}
+
+.keys-locked-actions {
+	display: flex;
+	gap: 8px;
+}
+
 .keys-list {
 	flex: 1;
 	min-height: 0;
@@ -1466,6 +1506,195 @@ kbd.down {
 
 .flash.on {
 	animation: flash 240ms var(--ease);
+}
+
+/* First-run setup: one step at a time in place of the tabs; the dock and tab controls step aside. */
+:root[data-setup] .dock,
+:root[data-setup] main > .panel:not(.setup),
+:root[data-setup] .titlebar > :not(.setup-dots) {
+	display: none;
+}
+
+/* Until the host says whether setup runs, nothing flashes up. */
+:root[data-setup="pending"] main {
+	opacity: 0;
+}
+
+.setup-step {
+	display: flex;
+	flex: 1 0 auto;
+	flex-direction: column;
+	animation: fade-in var(--med) var(--ease);
+}
+
+.setup-lead {
+	max-width: 36ch;
+	margin: 8px 0 0;
+	color: var(--muted);
+	font-size: 15px;
+	line-height: 1.45;
+}
+
+.setup-rows {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	margin-top: 8px;
+}
+
+.setup-row {
+	display: flex;
+	align-items: center;
+	gap: 16px;
+	min-height: 64px;
+}
+
+.setup-row .row-text {
+	flex: 1;
+}
+
+.setup-row .row-label {
+	font-weight: 600;
+}
+
+.setup-bitty {
+	flex: none;
+	width: 36px;
+	height: 36px;
+}
+
+.setup-bitty > svg {
+	width: 36px;
+	height: 36px;
+}
+
+/* Asleep until its permission is allowed; awake (and green) after. */
+.setup-bitty.awake .b-open,
+.setup-row[data-state="ok"] .b-open {
+	opacity: 1;
+}
+
+.setup-bitty.awake .b-closed,
+.setup-row[data-state="ok"] .b-closed {
+	opacity: 0;
+}
+
+.setup-bitty.awake .b-blink {
+	animation: blink 5s infinite;
+}
+
+.setup-row[data-state="ok"] .bitty {
+	--b: var(--ok);
+}
+
+.setup-act {
+	display: flex;
+	flex: none;
+	align-items: center;
+	justify-content: flex-end;
+	min-width: 88px;
+}
+
+.setup-row[data-state="ok"] .setup-act > :not(.ok-mark) {
+	display: none;
+}
+
+.ok-mark {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	color: var(--ink);
+	font-size: 14px;
+	font-weight: 600;
+	line-height: 1.25;
+	animation: pop-in var(--med) var(--ease);
+}
+
+.ok-dot {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 24px;
+	height: 24px;
+	border-radius: 50%;
+	background: var(--ok);
+	color: var(--ok-ink);
+}
+
+.ok-dot .icon {
+	width: 14px;
+	height: 14px;
+	stroke-width: 2.5;
+}
+
+.setup-fallback {
+	align-self: flex-start;
+}
+
+.setup-progress {
+	width: 100%;
+	margin-top: 6px;
+}
+
+.setup-status {
+	margin-top: 12px;
+}
+
+.setup-wave {
+	position: static;
+	height: 28px;
+	gap: 4px;
+}
+
+.setup-close {
+	max-width: 36ch;
+	margin-top: 16px;
+}
+
+/* Back on the left, the way forward on the right, always at the bottom. */
+.setup-foot {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 16px;
+	margin-top: auto;
+	padding-top: 24px;
+}
+
+.setup-foot-end {
+	display: flex;
+	align-items: center;
+	gap: 20px;
+}
+
+.setup-go {
+	min-width: 120px;
+}
+
+.setup-dots {
+	display: flex;
+	gap: 6px;
+	margin: 0;
+}
+
+.setup-dot {
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	background: var(--line-strong);
+	transition:
+		background-color var(--med) var(--ease),
+		width var(--med) var(--ease);
+}
+
+.setup-dot[data-at="done"] {
+	background: var(--ink);
+}
+
+.setup-dot[data-at="now"] {
+	width: 20px;
+	border-radius: 4px;
+	background: var(--accent);
 }
 
 @keyframes fade-in {

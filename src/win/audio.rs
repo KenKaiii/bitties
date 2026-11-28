@@ -39,6 +39,40 @@ pub struct Recording {
 
 const PRIVACY: &str = "Allow the microphone in Settings › Privacy & security › Microphone, and turn on \"Let desktop apps access your microphone\".";
 
+/// Windows has no prompt for desktop apps: the microphone is either allowed or switched off in
+/// Settings › Privacy & security › Microphone (for the whole PC, this user, or desktop apps).
+pub fn mic_allowed() -> bool {
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW,
+    };
+    use windows::core::PCWSTR;
+
+    const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
+    let denied = |root: HKEY, sub: &str| {
+        let (sub, name) = (super::wide(sub), super::wide("Value"));
+        let mut buf = [0u16; 16];
+        let mut size = (buf.len() * 2) as u32;
+        // SAFETY: NUL-terminated strings and a buffer whose byte size is passed in `size`.
+        let rc = unsafe {
+            RegGetValueW(
+                root,
+                PCWSTR(sub.as_ptr()),
+                PCWSTR(name.as_ptr()),
+                RRF_RT_REG_SZ,
+                None,
+                Some(buf.as_mut_ptr().cast()),
+                Some(&raw mut size),
+            )
+        };
+        rc.is_ok()
+            && String::from_utf16_lossy(&buf[..(size as usize / 2).saturating_sub(1)])
+                .eq_ignore_ascii_case("Deny")
+    };
+    !(denied(HKEY_LOCAL_MACHINE, KEY)
+        || denied(HKEY_CURRENT_USER, KEY)
+        || denied(HKEY_CURRENT_USER, &format!(r"{KEY}\NonPackaged")))
+}
+
 fn describe(err: &cpal::Error) -> String {
     if err.kind() == cpal::ErrorKind::PermissionDenied {
         PRIVACY.to_string()

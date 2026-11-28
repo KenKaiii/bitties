@@ -64,11 +64,14 @@ final class Dictation: @unchecked Sendable {
         do {
             if await AssetInventory.status(forModules: [transcriber]) != .installed,
                let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+                await MainActor.run { speechModel = "preparing" }
                 emit("preparing")
                 try await request.downloadAndInstall()
                 emit("ready")
             }
+            await MainActor.run { speechModel = "ready" }
         } catch {
+            await MainActor.run { speechModel = "failed" }
             emit("error", ["message": "Couldn't download Apple's speech model: \(error.localizedDescription)"])
         }
         analyzerFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber])
@@ -77,6 +80,7 @@ final class Dictation: @unchecked Sendable {
     func start() {
         guard phase == .idle else { return }
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+            Permissions.askOnce("mic")
             emit("error", ["message": "Allow Bitties under Microphone in System Settings › Privacy & Security."])
             return
         }
@@ -1129,16 +1133,7 @@ func showCopied() {
 }
 
 Task { await dictation.prepare() }
-AVCaptureDevice.requestAccess(for: .audio) { granted in
-    if !granted {
-        emit("error", ["message": "Allow Bitties under Microphone in System Settings › Privacy & Security."])
-    }
-}
-// Prompts once for Accessibility, which pasting needs.
-_ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
-if !CGPreflightListenEventAccess() {
-    _ = CGRequestListenEventAccess()
-}
+// No prompts at launch: setup asks for each permission once it has explained why (`perm-request`).
 watcher.installWhenAllowed()
 shortcutTap.installWhenAllowed()
 
@@ -1204,6 +1199,22 @@ Thread.detachNewThread {
             DispatchQueue.main.async { Sfx.shared.play(.open) }
         } else if line == "sound soft" {
             DispatchQueue.main.async { Sfx.shared.play(.soft) }
+        } else if line == "perms" {
+            DispatchQueue.main.async { Permissions.report() }
+        } else if line.hasPrefix("perm-request ") {
+            let kind = String(line.dropFirst(13))
+            DispatchQueue.main.async { Permissions.request(kind) }
+        } else if line.hasPrefix("guide ") {
+            // `guide <kind> <app path>`; the path may hold spaces, or be empty for a bare dev binary.
+            let parts = line.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: false)
+            let kind = parts.count > 1 ? String(parts[1]) : ""
+            let app = parts.count > 2 ? String(parts[2]) : ""
+            DispatchQueue.main.async { Guide.start(kind: kind, app: app) }
+        } else if line == "guide-stop" {
+            DispatchQueue.main.async { Guide.stop() }
+        } else if line.hasPrefix("fix ") {
+            let id = String(line.dropFirst(4))
+            DispatchQueue.main.async { Shortcuts.fix(id) }
         }
     }
     DispatchQueue.main.async {

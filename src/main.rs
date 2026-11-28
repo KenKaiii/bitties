@@ -1,6 +1,6 @@
 use electrobun::{Core, Rect, WebviewCallbacks, WebviewOptions, WindowCallbacks, WindowOptions};
 use std::ffi::c_char;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::thread;
@@ -12,6 +12,7 @@ mod keys;
 mod links;
 mod prefs;
 mod screenshot;
+mod setup;
 // Only Windows dictation uses it; macOS tidies with Apple Intelligence.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod tidy_rules;
@@ -117,6 +118,9 @@ impl Tool {
     }
 }
 
+/// Permissions setup may prompt for; anything else from the page is ignored.
+const PERM_KINDS: [&str; 4] = ["mic", "accessibility", "input", "screen"];
+
 // The swallowing tap, the global shortcut and the page can each see one press; it runs once.
 const TOOL_DEBOUNCE_MS: u64 = 400;
 static TOOL_LAST_MS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
@@ -166,6 +170,11 @@ static LAST_STYLE_JS: Mutex<Option<String>> = Mutex::new(None);
 static LAST_TIDY_JS: Mutex<Option<String>> = Mutex::new(None);
 // Latest dictation status, replayed when the page (re)loads after the helper reported it.
 static LAST_DICTATION_JS: Mutex<Option<String>> = Mutex::new(None);
+static SETUP: Mutex<setup::Setup> = Mutex::new(setup::Setup {
+    version: setup::SETUP_VERSION,
+    done: false,
+    step: 0,
+});
 static PREFS: Mutex<prefs::Prefs> = Mutex::new(prefs::Prefs {
     tidy_dictation: false,
     clean_links: false,
@@ -299,7 +308,7 @@ fn create_ui() {
         }
         Err(err) => eprintln!("[bitties] {err}"),
     }
-    *lock_prefs() = prefs::Prefs::load(&prefs::Prefs::path(&state.data_dir));
+    load_saved_state(&state.data_dir);
     register_screenshot_shortcut(state.core);
     clean::app::start(
         &state.data_dir,
@@ -320,6 +329,35 @@ fn create_ui() {
 
 fn lock_prefs() -> std::sync::MutexGuard<'static, prefs::Prefs> {
     PREFS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn load_saved_state(data_dir: &Path) {
+    *lock_prefs() = prefs::Prefs::load(&prefs::Prefs::path(data_dir));
+    *lock_setup() = setup::Setup::load(&setup::Setup::path(data_dir));
+}
+
+fn lock_setup() -> std::sync::MutexGuard<'static, setup::Setup> {
+    SETUP.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn send_setup() {
+    let js = lock_setup().page_js();
+    eval_in_ui(&js);
+}
+
+// `setup-step` saves where the user is, so a relaunch (Screen Recording) comes back there.
+fn save_setup(change: impl FnOnce(setup::Setup) -> setup::Setup) {
+    let Some(state) = APP_STATE.get() else {
+        return;
+    };
+    let saved = {
+        let mut setup = lock_setup();
+        *setup = change(*setup);
+        setup.save(&setup::Setup::path(&state.data_dir))
+    };
+    if let Err(err) = saved {
+        eprintln!("[bitties] could not save setup: {err}");
+    }
 }
 
 fn send_prefs_to_helper() {
@@ -389,6 +427,18 @@ fn on_dictation_event(event: &dictation::Event) {
     }
     if event.kind == "keys" {
         eval_in_ui(&held_keys_js(&event.text));
+        return;
+    }
+    if event.kind == "perms" {
+        if let Some(js) = perms_js(&event.text) {
+            eval_in_ui(&js);
+        }
+        return;
+    }
+    if event.kind == "model" {
+        if let Some(js) = model_js(&event.text) {
+            eval_in_ui(&js);
+        }
         return;
     }
     let js = dictation_js(event);
@@ -480,6 +530,113 @@ fn held_keys_js(keys: &str) -> String {
         electrobun::json_string_literal(keys)
     )
 }
+
+// The helper's permission rows, re-serialised so only a JSON object ever reaches the page.
+fn perms_js(text: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    value
+        .is_object()
+        .then(|| format!("window.bitties?.onPerms({value});"))
+}
+
+// Speech model download progress, `<done> <total>` bytes.
+fn model_js(text: &str) -> Option<String> {
+    let (done, total) = text.split_once(' ')?;
+    let (done, total): (u64, u64) = (done.parse().ok()?, total.parse().ok()?);
+    Some(format!("window.bitties?.onModel({done}, {total});"))
+}
+
+// Settings panes the page may open, by name; the page never sends a URL.
+fn settings_url(kind: &str) -> Option<&'static str> {
+    if cfg!(windows) {
+        return match kind {
+            "mic" => Some("ms-settings:privacy-microphone"),
+            // Keys unlock with Windows Hello; this is where a PIN is set up.
+            "hello" => Some("ms-settings:signinoptions"),
+            _ => None,
+        };
+    }
+    Some(match kind {
+        "mic" => "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+        "accessibility" => {
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        }
+        "input" => "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent",
+        "screen" => "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+        "screenshots" | "globe" => {
+            "x-apple.systempreferences:com.apple.Keyboard-Settings.extension"
+        }
+        _ => return None,
+    })
+}
+
+// The .app around the executable; a bare dev binary has none.
+fn app_bundle(exe_dir: &Path) -> Option<PathBuf> {
+    exe_dir
+        .ancestors()
+        .find(|dir| dir.extension().is_some_and(|ext| ext == "app"))
+        .map(Path::to_path_buf)
+}
+
+fn open_settings(kind: &str) {
+    let (Some(state), Some(url)) = (APP_STATE.get(), settings_url(kind)) else {
+        return;
+    };
+    if let Err(err) = state.core.open_external(url) {
+        eprintln!("[bitties] could not open Settings: {err}");
+    }
+    // Lists you add apps to by hand get the drag-me-in panel under System Settings.
+    if cfg!(target_os = "macos") && matches!(kind, "accessibility" | "input" | "screen") {
+        let app = app_bundle(&state.bundle_paths.exe_dir)
+            .map(|app| app.display().to_string())
+            .unwrap_or_default();
+        dictation::send(&format!("guide {kind} {app}"));
+    }
+}
+
+// `sh -c <script> sh <pid> <app>`: waits for this process to exit, then opens the app again.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn relaunch_args(pid: u32, app: &Path) -> [String; 5] {
+    [
+        "-c".to_string(),
+        r#"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; exec /usr/bin/open "$2""#
+            .to_string(),
+        "sh".to_string(),
+        pid.to_string(),
+        app.display().to_string(),
+    ]
+}
+
+// Screen Recording only takes effect after a relaunch; setup comes back on the same step.
+#[cfg(target_os = "macos")]
+fn relaunch() {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let Some(state) = APP_STATE.get() else {
+        return;
+    };
+    let Some(app) = app_bundle(&state.bundle_paths.exe_dir) else {
+        eprintln!("[bitties] can't reopen: not running from a .app");
+        return;
+    };
+    // Its own process group, so it outlives Bitties; never waited on for the same reason.
+    #[allow(clippy::zombie_processes)]
+    let spawned = Command::new("/bin/sh")
+        .args(relaunch_args(std::process::id(), &app))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn();
+    match spawned {
+        Ok(_) => shut_down(),
+        Err(err) => eprintln!("[bitties] can't reopen: {err}"),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn relaunch() {}
 
 fn replay_dictation_status() {
     let last = LAST_DICTATION_JS
@@ -576,6 +733,8 @@ struct HostMessage {
     // Clean and Keys requests: operation, request number for the reply, and its arguments.
     op: Option<String>,
     req: Option<u64>,
+    // Setup: the step the page moved to.
+    step: Option<u32>,
     #[serde(default)]
     args: serde_json::Value,
 }
@@ -643,6 +802,50 @@ extern "C" fn webview_event_bridge(_webview_id: u32, message: *const c_char) {
                     send_utility_error("sleep-display", &err);
                 }
             });
+        }
+        _ => handle_setup_message(&message),
+    }
+}
+
+// First-run setup: progress, permissions, Settings panes and the shortcut fixes.
+fn handle_setup_message(message: &HostMessage) {
+    match message.action.as_str() {
+        "setup-get" => send_setup(),
+        "setup-step" => {
+            if let Some(step) = message.step {
+                save_setup(|setup| setup.at_step(step));
+            }
+        }
+        "setup-done" => save_setup(|_| setup::Setup::finished()),
+        "perms" => dictation::send("perms"),
+        "perm-request" => {
+            if let Some(kind) = message
+                .id
+                .as_deref()
+                .filter(|kind| PERM_KINDS.contains(kind))
+            {
+                dictation::send(&format!("perm-request {kind}"));
+            }
+        }
+        "perm-open" => {
+            if let Some(kind) = message.id.as_deref() {
+                open_settings(kind);
+            }
+        }
+        "guide-stop" => dictation::send("guide-stop"),
+        "fix-shortcuts" => {
+            let id = message.id.as_deref();
+            if let Some(id) = id.filter(|id| matches!(*id, "screenshots" | "globe")) {
+                dictation::send(&format!("fix {id}"));
+            }
+        }
+        "model-download" => {
+            if cfg!(windows) {
+                dictation::send("model-download");
+            }
+        }
+        "relaunch" => {
+            thread::spawn(relaunch);
         }
         _ => {}
     }
@@ -1045,10 +1248,103 @@ mod tests {
     }
 
     use super::{
-        APP_MENU, HostMessage, Tool, dictation, dictation_js, first_press, held_keys_js,
-        is_app_url, parse_host_message, reply_js, screenshot, screenshot_mode,
-        screenshot_status_js, utility_states_js, webview_secret_key,
+        APP_MENU, HostMessage, Tool, app_bundle, dictation, dictation_js, first_press,
+        held_keys_js, is_app_url, model_js, parse_host_message, perms_js, relaunch_args, reply_js,
+        screenshot, screenshot_mode, screenshot_status_js, settings_url, utility_states_js,
+        webview_secret_key,
     };
+    use std::path::Path;
+
+    fn host(detail: &str) -> HostMessage {
+        let raw = serde_json::json!({
+            "id": "webviewEvent",
+            "type": "message",
+            "payload": { "id": 1, "eventName": "host-message", "detail": detail },
+        });
+        parse_host_message(&raw.to_string()).expect("host message")
+    }
+
+    #[test]
+    fn reads_setup_actions_from_host_messages() {
+        let step = host(r#"{"action":"setup-step","step":2}"#);
+        assert_eq!(step.action, "setup-step");
+        assert_eq!(step.step, Some(2));
+        let open = host(r#"{"action":"perm-open","id":"screen"}"#);
+        assert_eq!(open.action, "perm-open");
+        assert_eq!(open.id.as_deref(), Some("screen"));
+        assert_eq!(host(r#"{"action":"relaunch"}"#).action, "relaunch");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_settings_panes_come_from_a_fixed_list() {
+        assert_eq!(settings_url("mic"), Some("ms-settings:privacy-microphone"));
+        assert_eq!(settings_url("hello"), Some("ms-settings:signinoptions"));
+        assert_eq!(settings_url("screen"), None);
+        assert_eq!(settings_url("https://example.com"), None);
+        assert_eq!(settings_url(""), None);
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn settings_panes_come_from_a_fixed_list() {
+        for kind in super::PERM_KINDS {
+            let url = settings_url(kind).expect(kind);
+            assert!(
+                url.starts_with("x-apple.systempreferences:com.apple.preference.security?Privacy_"),
+                "{url}"
+            );
+        }
+        assert_eq!(
+            settings_url("screen"),
+            Some("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+        );
+        assert!(settings_url("globe").is_some());
+        assert_eq!(settings_url("https://example.com"), None);
+        assert_eq!(settings_url("Privacy_Camera"), None);
+        assert_eq!(settings_url("hello"), None);
+        assert_eq!(settings_url(""), None);
+    }
+
+    #[test]
+    fn perms_only_pass_json_objects() {
+        assert_eq!(
+            perms_js(r#"{"mic":"allowed","input":true}"#).as_deref(),
+            Some(r#"window.bitties?.onPerms({"input":true,"mic":"allowed"});"#)
+        );
+        assert_eq!(perms_js("alert(1)"), None);
+        assert_eq!(perms_js("[1]"), None);
+        assert_eq!(
+            model_js("10 670").as_deref(),
+            Some("window.bitties?.onModel(10, 670);")
+        );
+        assert_eq!(model_js("10"), None);
+        assert_eq!(model_js("a b"), None);
+    }
+
+    #[test]
+    fn finds_the_app_around_the_binary() {
+        assert_eq!(
+            app_bundle(Path::new("/Applications/Bitties.app/Contents/MacOS")),
+            Some(Path::new("/Applications/Bitties.app").to_path_buf())
+        );
+        assert_eq!(
+            app_bundle(Path::new("/Users/me/bitties/target/debug")),
+            None
+        );
+    }
+
+    #[test]
+    fn relaunch_passes_the_app_as_an_argument() {
+        let args = relaunch_args(42, Path::new("/Applications/My \"Bitties\".app"));
+        assert_eq!(args[0], "-c");
+        assert!(
+            !args[1].contains("Bitties"),
+            "the path never goes in the script"
+        );
+        assert_eq!(args[3], "42");
+        assert_eq!(args[4], "/Applications/My \"Bitties\".app");
+    }
 
     #[test]
     fn secret_key_is_32_random_bytes() {
@@ -1071,6 +1367,7 @@ mod tests {
                 mode: None,
                 op: None,
                 req: None,
+                step: None,
                 args: serde_json::Value::Null,
             })
         );
@@ -1095,6 +1392,7 @@ mod tests {
                 mode: None,
                 op: None,
                 req: None,
+                step: None,
                 args: serde_json::Value::Null,
             })
         );
