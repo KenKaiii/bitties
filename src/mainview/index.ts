@@ -225,7 +225,7 @@ function setupScreenshot(): BittiesHandlers["onScreenshot"] {
 		if (state === "started") show("Waiting for your selection…");
 		else if (state === "copied") copied(`Copied. Paste it anywhere with ${words.paste}.`);
 		else if (state === "reading") show("Reading the text…");
-		else if (state === "text-copied") copied(`Copied: ${preview(message)}`);
+		else if (state === "text-copied") copied(`Copied. Paste it anywhere with ${words.paste}.`);
 		else if (state === "text-empty") show(message || "No text found in that area.");
 		else if (state === "agent-copied")
 			copied("Copied the image and its path. Paste into Claude Code or Codex.");
@@ -312,8 +312,6 @@ function setupUtilities() {
 
 function setupDictation(): BittiesHandlers["onDictation"] {
 	const status = document.getElementById("dictation-status");
-	const last = document.getElementById("dictation-last");
-	const lastText = document.getElementById("dictation-text");
 	const wave = document.getElementById("dictation-wave");
 	const help = document.getElementById("dictation-help") as HTMLDetailsElement | null;
 	const hum = document.querySelector(".tab .bitty-hum");
@@ -321,21 +319,13 @@ function setupDictation(): BittiesHandlers["onDictation"] {
 	const show = statusLine(status);
 	const ready = `Ready. Hold ${words.hold} to dictate.`;
 
-	// The wave and the last dictation share one reserved stage, so swapping them never moves anything.
 	const setStage = (event: DictationEvent) => {
 		const listening = event === "listening";
 		hum?.classList.toggle("r-listen", listening);
 		wave?.classList.toggle("on", listening);
-		if (wave && last) {
-			const busy = listening || event === "transcribing";
-			const showLast = !busy && Boolean(lastText?.textContent);
-			wave.hidden = showLast;
-			last.hidden = !showLast;
-		}
 	};
 
 	return (event, text, pasted) => {
-		if (event === "done" && lastText) lastText.textContent = text;
 		setStage(event);
 		if (event === "ready" || event === "cancelled") show(ready);
 		else if (event === "preparing") show(text || words.model);
