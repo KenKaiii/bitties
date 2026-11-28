@@ -1,0 +1,1355 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bitties: Roll call</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;700&family=JetBrains+Mono:wght@400;500&family=Young+Serif&display=swap" rel="stylesheet">
+<style>
+:root {
+  --bg: oklch(93% 0.03 55);
+  --ink: oklch(27% 0.045 40);
+  --muted: oklch(46% 0.045 40);
+  --hover: oklch(89% 0.032 52);
+  --accent: oklch(48% 0.11 155);
+  --on-accent: oklch(97% 0.015 80);
+  --backdrop: oklch(78% 0.02 55);
+  --shadow: oklch(27% 0.045 40 / 0.28);
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --serif: "Young Serif", Georgia, serif;
+  --sans: "Figtree", system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+* { box-sizing: border-box; }
+/* The window surface is the page surface; body paints the backdrop around it. */
+:root { background: var(--bg); color: var(--ink); }
+html, body { margin: 0; height: 100%; }
+body {
+  background: var(--backdrop);
+  color: var(--ink);
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  font-family: var(--sans);
+  font-size: 15px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+.stage-wrap { display: flex; flex-direction: column; align-items: center; gap: 16px; padding: 32px; }
+
+h1, h2, p { margin: 0; }
+ul { list-style: none; margin: 0; padding: 0; }
+button, input, select { font: inherit; line-height: 1.25; color: inherit; }
+button { cursor: pointer; border: 0; background: none; padding: 0; }
+button:disabled { cursor: default; }
+[hidden] { display: none !important; }
+
+:focus { outline: none; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+
+/* Window */
+.window {
+  position: relative;
+  width: 440px;
+  height: 600px;
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--ink);
+  box-shadow: 0 24px 56px -16px var(--shadow);
+}
+.titlebar {
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 52px;
+  z-index: 3;
+}
+.lights { position: absolute; left: 20px; top: 20px; display: flex; gap: 8px; }
+.lights span {
+  width: 12px; height: 12px; border-radius: 50%;
+  background: var(--hover);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--muted);
+}
+.back {
+  position: absolute;
+  left: 88px;
+  top: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 12px 0 4px;
+  border-radius: 8px;
+  font-weight: 600;
+  font-size: 15px;
+  opacity: 0;
+  transform: translateX(8px);
+  transition: opacity 220ms var(--ease), transform 220ms var(--ease);
+}
+.back.shown { opacity: 1; transform: none; }
+.back:hover { background: var(--hover); color: var(--ink); }
+.back svg { width: 20px; height: 20px; }
+
+.icon {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Views */
+.view {
+  position: absolute;
+  inset: 0;
+  padding: 52px 24px 24px;
+  transition: transform 220ms var(--ease), opacity 220ms var(--ease);
+}
+.home.away { transform: translateX(-32px); opacity: 0; }
+.detail { transform: translateX(48px); opacity: 0; display: flex; flex-direction: column; }
+.detail.in { transform: none; opacity: 1; }
+
+.home-title {
+  font-family: var(--serif);
+  font-weight: 400;
+  font-size: 30px;
+  line-height: 1.25;
+  margin: 8px 0 24px;
+}
+.rows { display: flex; flex-direction: column; gap: 12px; }
+.row {
+  display: grid;
+  grid-template-columns: 48px 1fr 20px;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  height: 72px;
+  padding: 0 16px 0 12px;
+  border-radius: 16px;
+  text-align: left;
+  line-height: 1.25;
+}
+.row:hover { background: var(--hover); color: var(--ink); }
+.row-text { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.row-name { font-size: 17px; font-weight: 600; }
+.row-state {
+  font-size: 14px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: opacity 160ms var(--ease);
+}
+.row-state.needs { color: var(--accent); font-weight: 600; }
+.row:hover .row-state.needs { color: var(--ink); }
+.row .chev { width: 20px; height: 20px; color: var(--muted); }
+.row .bitty { width: 48px; height: 48px; }
+
+/* Detail header */
+.detail-head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  height: 64px;
+  margin: 4px 0 24px;
+}
+.detail-head .bitty { width: 64px; height: 64px; flex: none; }
+.head-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.detail-title {
+  font-family: var(--serif);
+  font-weight: 400;
+  font-size: 28px;
+  line-height: 1.25;
+}
+.detail-title:focus-visible { outline: none; }
+.health { font-size: 14px; color: var(--muted); }
+.health.strained { color: var(--accent); font-weight: 600; }
+.body { position: relative; flex: 1; display: flex; flex-direction: column; min-height: 0; }
+
+/* Bitties */
+.bitty { display: inline-block; }
+.bitty svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.bitty .bod { fill: var(--ink); transform-box: view-box; transform-origin: 32px 58px; }
+.bitty .eyes { fill: var(--on-accent); transform-box: fill-box; transform-origin: center; transition: opacity 160ms var(--ease); }
+.bitty .shut { fill: none; stroke: var(--on-accent); stroke-width: 2.2; stroke-linecap: round; opacity: 0; transition: opacity 160ms var(--ease); }
+.bitty .feat { fill: none; stroke: var(--on-accent); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.bitty .dot { fill: var(--on-accent); }
+.bitty .flash { fill: var(--on-accent); opacity: 0; }
+.bitty .mouth { fill: var(--on-accent); transform-box: fill-box; transform-origin: center; transform: scaleY(0.35); transition: transform 160ms var(--ease); }
+.bitty .knob { fill: var(--on-accent); transition: transform 200ms var(--ease); }
+.bitty .whole { transform-box: view-box; transform-origin: 32px 58px; }
+.bitty.knob-on .knob { transform: translateX(23px); }
+.bitty.asleep .eyes { opacity: 0; }
+.bitty.asleep .shut { opacity: 1; }
+.bitty.asleep .whole { transform: translateY(2px) scaleY(0.96); }
+.bitty.listening .mouth { transform: scaleY(1.3); }
+
+.row:hover .bitty:not(.asleep) .eyes { animation: blink-once 200ms var(--ease) 1; }
+.detail.in .bitty.live:not(.asleep) .eyes { animation: blink 5s var(--ease) infinite; }
+.bitty.squint .eyes { animation: squint 240ms var(--ease) 2 alternate; }
+.bitty.squint .flash { animation: flash 240ms var(--ease) 1; }
+.bitty.sweep .whole { animation: sweep 160ms var(--ease) 4 alternate; }
+.bitty.jiggle .whole { animation: jiggle 120ms var(--ease) 4 alternate; }
+
+@keyframes blink { 0%, 94%, 100% { transform: scaleY(1); } 97% { transform: scaleY(0.1); } }
+@keyframes blink-once { 50% { transform: scaleY(0.1); } }
+@keyframes squint { to { transform: scaleY(0.3); } }
+@keyframes flash { 30% { opacity: 0.9; } 100% { opacity: 0; } }
+@keyframes sweep { from { transform: rotate(-6deg); } to { transform: rotate(6deg); } }
+@keyframes jiggle { from { transform: rotate(-8deg); } to { transform: rotate(8deg); } }
+@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes wave { from { transform: scaleY(0.25); } to { transform: scaleY(1); } }
+
+/* Shared controls */
+.btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 44px;
+  padding: 0 24px;
+  border-radius: 12px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+  font-size: 15px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  transition: transform 120ms var(--ease);
+}
+.btn-primary:active:not(:disabled) { transform: scale(0.98); }
+.btn-primary:disabled { background: var(--hover); color: var(--muted); }
+.btn-wide { width: 100%; }
+.btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 12px;
+  background: var(--hover);
+  color: var(--ink);
+  font-weight: 600;
+  font-size: 14px;
+  white-space: nowrap;
+}
+.btn-secondary:hover { background: var(--hover); color: var(--ink); box-shadow: inset 0 0 0 1.5px var(--muted); }
+.btn-secondary svg { width: 18px; height: 18px; }
+.btn-text {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: 8px;
+  font-weight: 600;
+  font-size: 14px;
+  white-space: nowrap;
+}
+.btn-text:hover { background: var(--hover); color: var(--ink); }
+.btn-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  line-height: 1.25;
+}
+.btn-icon:hover { background: var(--hover); color: var(--ink); }
+.btn-icon svg { width: 18px; height: 18px; }
+
+.status {
+  min-height: 20px;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--muted);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  transition: opacity 120ms var(--ease);
+}
+.status.fading { opacity: 0; }
+.muted-line { font-size: 14px; color: var(--muted); text-align: center; }
+.swap:not([hidden]) { animation: fade-in 160ms var(--ease); }
+
+.keycap {
+  display: inline-grid;
+  place-items: center;
+  min-width: 56px;
+  height: 56px;
+  padding: 0 12px;
+  border-radius: 12px;
+  background: var(--hover);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--muted), inset 0 -3px 0 var(--muted);
+  font-family: var(--mono);
+  font-size: 24px;
+  font-weight: 500;
+  line-height: 1.25;
+}
+
+/* Switch */
+.switch-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 48px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  cursor: pointer;
+  line-height: 1.25;
+}
+.switch-label:hover { background: var(--hover); color: var(--ink); }
+.switch-text { display: flex; flex-direction: column; gap: 4px; }
+.switch-sub { font-size: 13px; color: var(--muted); }
+.switch-input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+.track {
+  position: relative;
+  flex: none;
+  width: 40px;
+  height: 24px;
+  border-radius: 12px;
+  background: var(--bg);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 2px var(--muted);
+}
+.track::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--muted);
+  color: var(--bg);
+  transition: transform 160ms var(--ease);
+}
+.switch-input:checked + .track { background: var(--accent); color: var(--on-accent); box-shadow: none; }
+.switch-input:checked + .track::after { background: var(--on-accent); color: var(--ink); transform: translateX(16px); }
+.switch-input:focus-visible + .track { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Screenshot */
+.keys-row { display: flex; justify-content: center; gap: 8px; margin: 16px 0 32px; }
+.shot-help { margin-top: 12px; }
+.panel-status { margin-top: 16px; }
+.need {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 24px;
+  padding-top: 32px;
+  text-align: center;
+}
+.need p { font-size: 16px; }
+.stack { display: grid; }
+.stack > * { grid-area: 1 / 1; }
+
+/* Dictation */
+.hold-line {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  font-size: 20px;
+  margin: 8px 0 24px;
+}
+.fn-key {
+  min-width: 64px;
+  height: 48px;
+  font-size: 18px;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: transform 120ms var(--ease);
+}
+.fn-key.held { background: var(--accent); color: var(--on-accent); box-shadow: none; transform: translateY(2px); }
+.dict-stage {
+  display: grid;
+  height: 168px;
+  padding: 16px;
+  border-radius: 16px;
+  background: var(--hover);
+  color: var(--ink);
+}
+.dict-stage > * { grid-area: 1 / 1; }
+.dstate { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; text-align: center; }
+.dstate.last { align-items: stretch; justify-content: space-between; text-align: left; gap: 8px; }
+.dstate .label { font-size: 14px; color: var(--muted); }
+.transcript { font-size: 16px; }
+.last-foot { display: flex; justify-content: flex-end; }
+.wave { display: flex; align-items: center; gap: 6px; height: 40px; }
+.wave span {
+  width: 6px;
+  height: 40px;
+  border-radius: 3px;
+  background: var(--accent);
+  color: var(--on-accent);
+  transform: scaleY(0.4);
+  animation: wave 240ms var(--ease) infinite alternate;
+}
+.wave span:nth-child(2) { animation-delay: -60ms; animation-duration: 200ms; }
+.wave span:nth-child(3) { animation-delay: -120ms; }
+.wave span:nth-child(4) { animation-delay: -30ms; animation-duration: 180ms; }
+.wave span:nth-child(5) { animation-delay: -150ms; }
+.wave span:nth-child(6) { animation-delay: -90ms; animation-duration: 220ms; }
+.wave span:nth-child(7) { animation-delay: -45ms; }
+
+/* Utilities */
+.switches { display: flex; flex-direction: column; gap: 4px; margin: 0 -12px; }
+.action-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 48px;
+  padding: 8px 12px;
+  margin: 8px -12px 0;
+}
+
+/* Clean */
+.head-more { margin-right: -4px; position: relative; }
+.meters { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-bottom: 16px; }
+.meter-top { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; margin-bottom: 8px; }
+.meter-top .num { color: var(--muted); font-variant-numeric: tabular-nums; min-width: 96px; text-align: right; }
+.bar { height: 6px; border-radius: 3px; background: var(--hover); color: var(--ink); overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--ink); color: var(--bg); transform-origin: left; }
+.seg {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--hover);
+  color: var(--ink);
+  margin-bottom: 12px;
+}
+.seg-tab {
+  height: 32px;
+  border-radius: 8px;
+  font-weight: 600;
+  font-size: 14px;
+  line-height: 1.25;
+}
+.seg-tab[aria-selected="true"] { background: var(--ink); color: var(--bg); }
+.clean-area { position: relative; height: 224px; display: grid; }
+.clean-area > * { grid-area: 1 / 1; }
+.leftovers { transition: opacity 120ms var(--ease); }
+.leftovers.fading { opacity: 0; }
+.leftover {
+  display: grid;
+  grid-template-columns: 20px 1fr auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  padding: 8px 12px;
+  margin: 0 -12px;
+  border-radius: 12px;
+  cursor: pointer;
+  line-height: 1.25;
+  transition: opacity 200ms var(--ease), transform 200ms var(--ease);
+}
+.leftover:hover { background: var(--hover); color: var(--ink); }
+.leftover.going { opacity: 0; transform: translateX(16px); }
+.lo-text { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.lo-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lo-reason { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lo-size { min-width: 64px; text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); font-size: 14px; }
+.check-input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+.box {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 2px var(--muted);
+}
+.box svg { width: 14px; height: 14px; opacity: 0; stroke-width: 2.5; }
+.check-input:checked + .box { background: var(--accent); color: var(--on-accent); box-shadow: none; }
+.check-input:checked + .box svg { opacity: 1; }
+.check-input:focus-visible + .box { outline: 2px solid var(--accent); outline-offset: 2px; }
+.empty-note { display: grid; place-items: center; text-align: center; font-size: 14px; color: var(--muted); }
+.progress-slot { display: flex; flex-direction: column; justify-content: center; gap: 12px; }
+.progress { height: 6px; border-radius: 3px; background: var(--hover); color: var(--ink); overflow: hidden; }
+.progress i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  color: var(--on-accent);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 2000ms linear;
+}
+.progress.run i { transform: scaleX(1); }
+.clean-status { margin-top: 8px; }
+.footer { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: auto; }
+.footer .btn-primary { min-width: 200px; }
+.cancel { opacity: 0; transition: opacity 160ms var(--ease); }
+.cancel.shown { opacity: 1; }
+
+.popover {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 4;
+  width: 280px;
+  padding: 8px;
+  border-radius: 12px;
+  background: var(--bg);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--muted), 0 16px 32px -12px var(--shadow);
+  opacity: 0;
+  transform: translateY(-8px);
+  pointer-events: none;
+  transition: opacity 160ms var(--ease), transform 160ms var(--ease);
+}
+.popover.open { opacity: 1; transform: none; pointer-events: auto; }
+.pop-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 40px;
+  padding: 4px 8px;
+  font-size: 14px;
+}
+.pop-row .val { color: var(--muted); font-variant-numeric: tabular-nums; }
+.popover .switch-label { min-height: 40px; padding: 4px 8px; border-radius: 8px; font-size: 14px; }
+.select {
+  height: 32px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 0;
+  background: var(--hover);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--muted);
+  font-size: 14px;
+  line-height: 1.25;
+}
+
+/* Keys */
+.input {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 12px;
+  border: 0;
+  background: var(--bg);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1.5px var(--muted);
+  font-size: 15px;
+  line-height: 1.25;
+}
+.input::placeholder { color: var(--muted); }
+.input.mono { font-family: var(--mono); font-size: 14px; }
+.add-btn { transition: opacity 160ms var(--ease); }
+.add-btn.away { opacity: 0; pointer-events: none; }
+.keys-area { display: grid; height: 380px; }
+.keys-area > * { grid-area: 1 / 1; }
+.keys-list-wrap { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+.key-list { display: flex; flex-direction: column; gap: 4px; margin: 0 -12px; height: 316px; overflow-y: auto; }
+.key-item {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 56px;
+  padding: 4px 8px 4px 12px;
+  border-radius: 12px;
+  cursor: pointer;
+  transition: opacity 200ms var(--ease), transform 200ms var(--ease);
+}
+.key-item:hover, .key-item.open { background: var(--hover); color: var(--ink); }
+.key-item.going { opacity: 0; transform: translateX(16px); }
+.key-main {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+  padding: 4px 0;
+  text-align: left;
+  line-height: 1.25;
+}
+.key-name { font-family: var(--mono); font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.key-val { font-family: var(--mono); font-size: 13px; color: var(--muted); width: 13ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.key-actions { display: grid; }
+.key-actions > * { grid-area: 1 / 1; display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
+.key-actions { opacity: 0; transition: opacity 160ms var(--ease); }
+.key-item.open .key-actions { opacity: 1; }
+.key-actions .show-btn { min-width: 48px; }
+.ask { font-size: 14px; color: var(--muted); padding-right: 4px; }
+.key-form { display: flex; flex-direction: column; gap: 16px; }
+.field { display: flex; flex-direction: column; gap: 8px; }
+.field-label { font-size: 14px; font-weight: 600; }
+.with-toggle { position: relative; }
+.with-toggle .input { padding-right: 72px; }
+.with-toggle .btn-text { position: absolute; right: 4px; top: 4px; min-width: 56px; }
+.form-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.form-foot .btn-primary { min-width: 96px; }
+.keys-status { margin-top: auto; }
+
+/* Demo strip (not part of the app) */
+.strip {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+  color: var(--ink);
+}
+.strip .sep { opacity: 0.6; }
+.strip .switch-label { min-height: 32px; padding: 0 8px; gap: 8px; font-size: 13px; }
+.strip .switch-label:hover { background: var(--backdrop); color: var(--ink); }
+.strip .track { background: var(--backdrop); color: var(--ink); box-shadow: inset 0 0 0 2px var(--ink); width: 34px; height: 20px; }
+.strip .track::after { width: 12px; height: 12px; background: var(--ink); color: var(--bg); }
+.strip .switch-input:checked + .track { background: var(--ink); color: var(--bg); box-shadow: none; }
+.strip .switch-input:checked + .track::after { background: var(--backdrop); color: var(--ink); transform: translateX(14px); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0s !important;
+  }
+  .wave span { transform: scaleY(0.6); }
+  .wave span:nth-child(odd) { transform: scaleY(0.9); }
+}
+</style>
+</head>
+<body>
+<div class="stage-wrap">
+  <div class="window" id="win">
+    <div class="titlebar electrobun-webkit-app-region-drag">
+      <div class="lights" aria-hidden="true"><span></span><span></span><span></span></div>
+      <button class="back electrobun-webkit-app-region-no-drag" id="back" type="button" inert>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+        Bitties
+      </button>
+    </div>
+
+    <!-- Home -->
+    <main class="view home" id="home">
+      <h1 class="home-title">Bitties</h1>
+      <ul class="rows" id="rows">
+        <li><button class="row" type="button" data-open="shot"><span class="bitty" data-kind="shot"></span><span class="row-text"><span class="row-name">Screenshot</span><span class="row-state" data-state="shot"></span></span><svg class="icon chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button></li>
+        <li><button class="row" type="button" data-open="dict"><span class="bitty" data-kind="dict"></span><span class="row-text"><span class="row-name">Dictation</span><span class="row-state" data-state="dict"></span></span><svg class="icon chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button></li>
+        <li><button class="row" type="button" data-open="util"><span class="bitty" data-kind="util"></span><span class="row-text"><span class="row-name">Utilities</span><span class="row-state" data-state="util"></span></span><svg class="icon chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button></li>
+        <li><button class="row" type="button" data-open="clean"><span class="bitty" data-kind="clean"></span><span class="row-text"><span class="row-name">Clean</span><span class="row-state" data-state="clean"></span></span><svg class="icon chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button></li>
+        <li><button class="row" type="button" data-open="keys"><span class="bitty" data-kind="keys"></span><span class="row-text"><span class="row-name">Keys</span><span class="row-state" data-state="keys"></span></span><svg class="icon chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button></li>
+      </ul>
+    </main>
+
+    <!-- Screenshot -->
+    <section class="view detail" id="d-shot" role="region" aria-labelledby="h-shot" hidden>
+      <div class="detail-head">
+        <span class="bitty live" data-kind="shot" title="Snap"></span>
+        <div class="head-text"><h2 class="detail-title" id="h-shot" tabindex="-1">Screenshot</h2></div>
+      </div>
+      <div class="body">
+        <div class="stack">
+          <div class="swap" id="shot-main">
+            <div class="keys-row" aria-label="Shift Command 4" role="img"><span class="keycap">⇧</span><span class="keycap">⌘</span><span class="keycap">4</span></div>
+            <button class="btn-primary btn-wide" id="shot-btn" type="button">Take screenshot</button>
+            <p class="muted-line shot-help">Drag an area, or press Space for a window.</p>
+          </div>
+          <div class="need swap" id="shot-need" hidden>
+            <p>Bitties needs Screen Recording access.</p>
+            <button class="btn-primary" type="button" data-settings="shot">Open System Settings</button>
+          </div>
+        </div>
+        <p class="status panel-status" role="status" aria-live="polite" id="shot-status"></p>
+      </div>
+    </section>
+
+    <!-- Dictation -->
+    <section class="view detail" id="d-dict" role="region" aria-labelledby="h-dict" hidden>
+      <div class="detail-head">
+        <span class="bitty live" data-kind="dict" title="Hum"></span>
+        <div class="head-text"><h2 class="detail-title" id="h-dict" tabindex="-1">Dictation</h2></div>
+      </div>
+      <div class="body">
+        <div class="stack">
+          <div class="swap" id="dict-main">
+            <p class="hold-line">Hold <button class="keycap fn-key" id="fn" type="button" aria-label="fn, hold to dictate">fn</button> and talk.</p>
+            <div class="dict-stage">
+              <div class="dstate swap" data-d="ready"><span class="label">Ready</span></div>
+              <div class="dstate swap" data-d="listening" hidden>
+                <div class="wave" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
+                <span class="label">Listening</span>
+              </div>
+              <div class="dstate swap" data-d="turning" hidden><span class="label">Turning speech into text…</span></div>
+              <div class="dstate last swap" data-d="last" hidden>
+                <span class="label">Last dictation</span>
+                <p class="transcript" id="transcript">Move the standup to Thursday and send the notes to the team.</p>
+                <div class="last-foot"><button class="btn-text" id="dict-copy" type="button">Copy</button></div>
+              </div>
+            </div>
+          </div>
+          <div class="need swap" id="dict-need" hidden>
+            <p>Bitties needs Microphone access.</p>
+            <button class="btn-primary" type="button" data-settings="dict">Open System Settings</button>
+          </div>
+        </div>
+        <p class="status panel-status" role="status" aria-live="polite" id="dict-status"></p>
+      </div>
+    </section>
+
+    <!-- Utilities -->
+    <section class="view detail" id="d-util" role="region" aria-labelledby="h-util" hidden>
+      <div class="detail-head">
+        <span class="bitty live" data-kind="util" title="Flip"></span>
+        <div class="head-text"><h2 class="detail-title" id="h-util" tabindex="-1">Utilities</h2></div>
+      </div>
+      <div class="body">
+        <div class="switches" id="switches">
+          <label class="switch-label"><span class="switch-text">Keep awake</span><input class="switch-input" type="checkbox" role="switch" data-sw="Keep awake" checked><span class="track" aria-hidden="true"></span></label>
+          <label class="switch-label"><span class="switch-text">Dark mode</span><input class="switch-input" type="checkbox" role="switch" data-sw="Dark mode"><span class="track" aria-hidden="true"></span></label>
+          <label class="switch-label"><span class="switch-text">Hide desktop icons</span><input class="switch-input" type="checkbox" role="switch" data-sw="Hide desktop icons"><span class="track" aria-hidden="true"></span></label>
+          <label class="switch-label"><span class="switch-text"><span>Show hidden files</span><span class="switch-sub">Restarts Finder</span></span><input class="switch-input" type="checkbox" role="switch" data-sw="Show hidden files"><span class="track" aria-hidden="true"></span></label>
+          <label class="switch-label"><span class="switch-text">Auto-hide Dock</span><input class="switch-input" type="checkbox" role="switch" data-sw="Auto-hide Dock"><span class="track" aria-hidden="true"></span></label>
+        </div>
+        <div class="action-row">
+          <span>Sleep display</span>
+          <button class="btn-secondary" id="sleep-btn" type="button">Sleep now</button>
+        </div>
+        <p class="status panel-status" role="status" aria-live="polite" id="util-status"></p>
+      </div>
+    </section>
+
+    <!-- Clean -->
+    <section class="view detail" id="d-clean" role="region" aria-labelledby="h-clean" hidden>
+      <div class="detail-head">
+        <span class="bitty live" data-kind="clean" title="Sweep"></span>
+        <div class="head-text">
+          <h2 class="detail-title" id="h-clean" tabindex="-1">Clean</h2>
+          <span class="health" id="health">Healthy</span>
+        </div>
+        <button class="btn-icon head-more" id="more-btn" type="button" aria-label="More" aria-haspopup="true" aria-expanded="false" aria-controls="more-pop">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+        </button>
+      </div>
+      <div class="body">
+        <div class="popover" id="more-pop" role="group" aria-label="More" inert>
+          <div class="pop-row"><span>Protected</span><span class="val">2</span></div>
+          <div class="pop-row"><span>What's working the fan</span><span class="val">Xcode, 31%</span></div>
+          <label class="switch-label"><span class="switch-text">Alerts</span><input class="switch-input" type="checkbox" role="switch" checked><span class="track" aria-hidden="true"></span></label>
+          <div class="pop-row"><label for="deep-age">Deep clean after</label>
+            <select class="select" id="deep-age"><option>1 month</option><option selected>3 months</option><option>6 months</option></select>
+          </div>
+        </div>
+        <div class="meters">
+          <div><div class="meter-top"><span>Memory</span><span class="num">11.2 of 16 GB</span></div><div class="bar" aria-hidden="true"><i style="transform:scaleX(0.7)"></i></div></div>
+          <div><div class="meter-top"><span>CPU</span><span class="num">23%</span></div><div class="bar" aria-hidden="true"><i style="transform:scaleX(0.23)"></i></div></div>
+        </div>
+        <div class="seg" role="tablist" aria-label="Clean view">
+          <button class="seg-tab" role="tab" id="t-run" aria-selected="true" aria-controls="p-run" type="button">Running</button>
+          <button class="seg-tab" role="tab" id="t-disk" aria-selected="false" aria-controls="p-disk" tabindex="-1" type="button">Disk</button>
+        </div>
+        <div class="clean-area">
+          <div role="tabpanel" id="p-run" aria-labelledby="t-run" class="swap">
+            <ul class="leftovers" id="run-list"></ul>
+            <p class="empty-note" id="run-empty" hidden>Nothing left over.</p>
+          </div>
+          <div role="tabpanel" id="p-disk" aria-labelledby="t-disk" class="swap clean-area" hidden>
+            <p class="empty-note swap" id="disk-intro">Caches and old build folders.</p>
+            <div class="progress-slot swap" id="disk-progress" hidden>
+              <div class="progress" id="progress" role="progressbar" aria-label="Scanning disk"><i></i></div>
+              <p class="muted-line">Scanning…</p>
+            </div>
+            <ul class="leftovers swap" id="disk-list" hidden></ul>
+          </div>
+        </div>
+        <p class="status clean-status" role="status" aria-live="polite" id="clean-status"></p>
+        <div class="footer">
+          <button class="btn-text cancel" id="clean-cancel" type="button" inert>Cancel</button>
+          <button class="btn-primary" id="clean-go" type="button">Close 3 · 1.8 GB</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Keys -->
+    <section class="view detail" id="d-keys" role="region" aria-labelledby="h-keys" hidden>
+      <div class="detail-head">
+        <span class="bitty live" data-kind="keys" title="Jingle"></span>
+        <div class="head-text"><h2 class="detail-title" id="h-keys" tabindex="-1">Keys</h2></div>
+        <button class="btn-secondary add-btn" id="add-btn" type="button">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+          Add key
+        </button>
+      </div>
+      <div class="body">
+        <div class="keys-area">
+          <div class="keys-list-wrap swap" id="keys-list-wrap">
+            <input class="input" id="search" type="search" placeholder="Search keys" aria-label="Search keys" autocomplete="off" spellcheck="false">
+            <ul class="key-list" id="key-list"></ul>
+          </div>
+          <form class="key-form swap" id="key-form" aria-label="Add key" hidden novalidate>
+            <div class="field">
+              <label class="field-label" for="f-name">Name</label>
+              <input class="input mono" id="f-name" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="field">
+              <label class="field-label" for="f-key">Key</label>
+              <div class="with-toggle">
+                <input class="input mono" id="f-key" type="password" autocomplete="off" spellcheck="false">
+                <button class="btn-text" id="f-show" type="button" aria-pressed="false" aria-label="Show key">Show</button>
+              </div>
+            </div>
+            <div class="form-foot">
+              <button class="btn-text" id="f-cancel" type="button">Cancel</button>
+              <button class="btn-primary" id="f-save" type="submit">Save</button>
+            </div>
+          </form>
+        </div>
+        <p class="status keys-status" role="status" aria-live="polite" id="keys-status"></p>
+      </div>
+    </section>
+  </div>
+
+  <div class="strip" aria-label="Demo controls">
+    <span>Variation 5: Roll call</span><span class="sep" aria-hidden="true">·</span>
+    <span>Sample data</span><span class="sep" aria-hidden="true">·</span>
+    <label class="switch-label"><span>Permissions missing</span><input class="switch-input" id="perm" type="checkbox" role="switch"><span class="track" aria-hidden="true"></span></label>
+  </div>
+</div>
+
+<script>
+(() => {
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  const dur = (ms) => (reduced.matches ? 0 : ms);
+  const later = (ms, fn) => setTimeout(fn, dur(ms));
+  const reflow = (el) => void el.offsetWidth;
+
+  /* Bitty drawings: soft clay blobs, stub feet, cream dot eyes, one tool feature each. */
+  const KINDS = {
+    shot: {
+      body: '<rect x="8" y="14" width="48" height="41" rx="20"/>',
+      feat: '<path class="feat" d="M17 25v-5h5M42 20h5v5M47 41v5h-5M22 46h-5v-5"/><circle class="flash" cx="32" cy="33" r="13"/>',
+      eyes: [[26, 33], [38, 33]], feet: [23, 41],
+    },
+    dict: {
+      body: '<rect x="13" y="6" width="38" height="49" rx="19"/>',
+      feat: '<path class="feat" d="M24 14h16M22 19h20M24 24h16"/><ellipse class="mouth" cx="32" cy="44" rx="3.5" ry="2.2"/>',
+      eyes: [[26, 34], [38, 34]], feet: [24, 40],
+    },
+    util: {
+      body: '<rect x="5" y="15" width="54" height="40" rx="20"/>',
+      feat: '<rect class="feat" x="15" y="38" width="34" height="11" rx="5.5"/><circle class="knob" cx="20.5" cy="43.5" r="3.2"/>',
+      eyes: [[26, 28], [38, 28]], feet: [22, 42],
+    },
+    clean: {
+      body: '<rect x="8" y="13" width="48" height="42" rx="20"/>',
+      feat: '<path class="feat" d="M18 37h28M20 41v7M26 41v8M32 41v8M38 41v8M44 41v7"/>',
+      eyes: [[26, 27], [38, 27]], feet: [23, 41],
+    },
+    keys: {
+      body: '<rect x="6" y="14" width="46" height="41" rx="20"/><rect x="47" y="31" width="11" height="5" rx="1.5"/><rect x="47" y="40" width="8" height="5" rx="1.5"/>',
+      feat: '<circle class="feat" cx="19" cy="27" r="4.5"/>',
+      eyes: [[28, 37], [39, 37]], feet: [20, 37],
+    },
+  };
+  function bittySVG(kind) {
+    const k = KINDS[kind];
+    const eyes = k.eyes.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="3.4"/>`).join("");
+    const shut = k.eyes.map(([x, y]) => `<path d="M${x - 3} ${y} q3 2.6 6 0"/>`).join("");
+    return `<svg viewBox="0 0 64 64" aria-hidden="true" focusable="false"><g class="whole">
+      <g class="bod">${k.body}<ellipse cx="${k.feet[0]}" cy="56" rx="6" ry="3.5"/><ellipse cx="${k.feet[1]}" cy="56" rx="6" ry="3.5"/></g>
+      ${k.feat}<g class="eyes">${eyes}</g><g class="shut">${shut}</g></g></svg>`;
+  }
+  $$(".bitty").forEach((b) => (b.innerHTML = bittySVG(b.dataset.kind)));
+  const bitties = (kind) => $$(`.bitty[data-kind="${kind}"]`);
+  function react(kind, cls) {
+    const b = $(`#d-${kind} .bitty`);
+    b.classList.remove(cls);
+    reflow(b);
+    b.classList.add(cls);
+    later(720, () => b.classList.remove(cls));
+  }
+
+  /* Status lines fade text in and out, opacity only. */
+  const timers = new WeakMap();
+  function say(el, text) {
+    clearTimeout(timers.get(el));
+    el.classList.add("fading");
+    timers.set(el, later(120, () => { el.textContent = text; el.classList.remove("fading"); }));
+  }
+
+  /* ---------- Home and navigation ---------- */
+  const home = $("#home");
+  const back = $("#back");
+  let current = null;
+  let opener = null;
+  let navToken = 0;
+
+  function open(id, row) {
+    if (current) return;
+    const sec = $(`#d-${id}`);
+    const token = ++navToken;
+    current = id;
+    opener = row;
+    home.classList.add("away");
+    home.inert = true;
+    sec.inert = false;
+    sec.hidden = false;
+    reflow(sec);
+    sec.classList.add("in");
+    back.inert = false;
+    back.classList.add("shown");
+    $(".detail-title", sec).focus({ preventScroll: true });
+    later(220, () => { if (token === navToken) home.hidden = true; });
+  }
+  function goHome() {
+    if (!current) return;
+    const sec = $(`#d-${current}`);
+    const token = ++navToken;
+    leaveDetail(current);
+    current = null;
+    sec.classList.remove("in");
+    sec.inert = true;
+    home.hidden = false;
+    home.inert = false;
+    reflow(home);
+    home.classList.remove("away");
+    back.classList.remove("shown");
+    back.inert = true;
+    if (opener) opener.focus({ preventScroll: true });
+    later(220, () => { if (token === navToken) { sec.hidden = true; sec.inert = false; } });
+  }
+  $$(".row").forEach((row) => row.addEventListener("click", () => open(row.dataset.open, row)));
+  back.addEventListener("click", goHome);
+  $("#rows").addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const rows = $$(".row");
+    const i = rows.indexOf(document.activeElement);
+    if (i < 0) return;
+    e.preventDefault();
+    rows[(i + (e.key === "ArrowDown" ? 1 : rows.length - 1)) % rows.length].focus();
+  });
+
+  /* ---------- Live state on the home rows ---------- */
+  let perm = false;
+  function setState(kind, text, needs) {
+    const el = $(`[data-state="${kind}"]`);
+    el.textContent = text;
+    el.classList.toggle("needs", !!needs);
+  }
+  function refreshHome() {
+    setState("shot", perm ? "Needs permission" : "⇧⌘4", perm);
+    setState("dict", perm ? "Needs permission" : "Hold fn", perm);
+    const on = $$("#switches .switch-input").filter((s) => s.checked).map((s) => s.dataset.sw);
+    setState("util", on.length === 0 ? "All off" : on.length === 1 ? `${on[0]} is on` : `${on.length} switches on`);
+    const ticked = run.filter((r) => r.on);
+    setState("clean", ticked.length
+      ? `${ticked.length} leftover${ticked.length === 1 ? "" : "s"} · ${fmt(sum(ticked))}`
+      : "All clear");
+    setState("keys", keys.length === 0 ? "No keys" : `${keys.length} key${keys.length === 1 ? "" : "s"}`);
+  }
+
+  /* ---------- Permissions (demo strip) ---------- */
+  $("#perm").addEventListener("change", (e) => {
+    perm = e.target.checked;
+    ["shot", "dict"].forEach((k) => bitties(k).forEach((b) => b.classList.toggle("asleep", perm)));
+    $("#shot-main").hidden = perm;
+    $("#shot-need").hidden = !perm;
+    $("#dict-main").hidden = perm;
+    $("#dict-need").hidden = !perm;
+    if (perm) { stopListening(true); }
+    say($("#shot-status"), "");
+    say($("#dict-status"), "");
+    refreshHome();
+  });
+  $$("[data-settings]").forEach((b) => b.addEventListener("click", () =>
+    say($(`#${b.dataset.settings}-status`), "Opening System Settings.")));
+
+  /* ---------- Screenshot ---------- */
+  let shotTimer;
+  $("#shot-btn").addEventListener("click", () => {
+    clearTimeout(shotTimer);
+    say($("#shot-status"), "");
+    shotTimer = setTimeout(() => {
+      say($("#shot-status"), "Copied. Paste anywhere with ⌘V.");
+      react("shot", "squint");
+    }, 1200);
+  });
+
+  /* ---------- Dictation ---------- */
+  const fn = $("#fn");
+  let dState = "ready";
+  let turnTimer;
+  function showD(name) {
+    dState = name;
+    $$(".dstate").forEach((d) => (d.hidden = d.dataset.d !== name));
+    bitties("dict").forEach((b) => b.classList.toggle("listening", name === "listening"));
+  }
+  function startListening() {
+    if (perm || dState === "listening") return;
+    clearTimeout(turnTimer);
+    fn.classList.add("held");
+    showD("listening");
+    say($("#dict-status"), "");
+  }
+  function stopListening(cancel) {
+    fn.classList.remove("held");
+    if (dState !== "listening") return;
+    if (cancel) { showD("ready"); return; }
+    showD("turning");
+    turnTimer = setTimeout(() => showD("last"), 1000);
+  }
+  fn.addEventListener("pointerdown", (e) => { try { fn.setPointerCapture(e.pointerId); } catch {} startListening(); });
+  fn.addEventListener("pointerup", () => stopListening(false));
+  fn.addEventListener("pointercancel", () => stopListening(true));
+  fn.addEventListener("keydown", (e) => {
+    if (e.key === " " || e.key === "Enter") { e.preventDefault(); if (!e.repeat) startListening(); }
+  });
+  fn.addEventListener("keyup", (e) => {
+    if (e.key === " " || e.key === "Enter") { e.preventDefault(); stopListening(false); }
+  });
+  fn.addEventListener("click", (e) => e.preventDefault());
+  $("#dict-copy").addEventListener("click", () => say($("#dict-status"), "Copied. Paste anywhere with ⌘V."));
+
+  /* ---------- Utilities ---------- */
+  $$("#switches .switch-input").forEach((sw) => sw.addEventListener("change", () => {
+    bitties("util").forEach((b) => b.classList.toggle("knob-on"));
+    if (sw.dataset.sw === "Show hidden files") say($("#util-status"), "Finder restarted.");
+    else say($("#util-status"), "");
+    refreshHome();
+  }));
+  $("#sleep-btn").addEventListener("click", () => say($("#util-status"), "Display going to sleep."));
+
+  /* ---------- Clean ---------- */
+  const fmt = (mb) => (mb >= 1000 ? `${(mb / 1000).toFixed(1)} GB` : `${mb} MB`);
+  const sum = (list) => list.reduce((a, r) => a + r.mb, 0);
+  const check = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
+  let run = [
+    { t: "vite dev server", r: "Port 5173, its terminal is closed", mb: 412, on: true },
+    { t: "Claude Code session", r: "Idle for 3 hours", mb: 286, on: true },
+    { t: "postgres-dev container", r: "Docker, idle for 2 days", mb: 1100, on: true },
+    { t: "llama3.2 model", r: "Ollama, not used today", mb: 2000, on: false },
+  ];
+  let disk = [
+    { t: "npm cache", r: "", mb: 3400, on: true },
+    { t: "Xcode DerivedData", r: "", mb: 6100, on: true },
+    { t: "old-portfolio/node_modules", r: "Not opened in 4 months", mb: 820, on: false },
+  ];
+  let mode = "run";
+  let diskState = "idle";
+  let confirming = false;
+  let busy = false;
+  const goBtn = $("#clean-go");
+  const cancelBtn = $("#clean-cancel");
+
+  function renderList(ul, items, prefix) {
+    ul.innerHTML = items.map((it, i) => `
+      <li><label class="leftover" data-i="${i}">
+        <input class="check-input" type="checkbox" ${it.on ? "checked" : ""} data-i="${i}">
+        <span class="box" aria-hidden="true">${check}</span>
+        <span class="lo-text"><span class="lo-title">${it.t}</span>${it.r ? `<span class="lo-reason">${it.r}</span>` : ""}</span>
+        <span class="lo-size">${fmt(it.mb)}</span>
+      </label></li>`).join("");
+    $$(".check-input", ul).forEach((c) => c.addEventListener("change", () => {
+      items[+c.dataset.i].on = c.checked;
+      setConfirm(false);
+      updateFooter();
+      refreshHome();
+    }));
+  }
+  function renderRun() {
+    renderList($("#run-list"), run);
+    $("#run-list").hidden = run.length === 0;
+    $("#run-empty").hidden = run.length !== 0;
+  }
+  function renderDisk() {
+    $("#disk-intro").hidden = diskState !== "idle";
+    $("#disk-progress").hidden = diskState !== "scanning";
+    $("#disk-list").hidden = diskState !== "done";
+    if (diskState === "done") {
+      renderList($("#disk-list"), disk);
+      if (!disk.length) { $("#disk-list").hidden = true; $("#disk-intro").hidden = false; $("#disk-intro").textContent = "Nothing left to clean."; }
+    }
+  }
+  function updateFooter() {
+    const items = mode === "run" ? run : disk;
+    const ticked = items.filter((r) => r.on);
+    const verb = mode === "run" ? "Close" : "Clean";
+    goBtn.disabled = false;
+    if (mode === "disk" && diskState === "idle") goBtn.textContent = "Scan disk";
+    else if (mode === "disk" && diskState === "scanning") { goBtn.textContent = "Scanning…"; goBtn.disabled = true; }
+    else if (!ticked.length) { goBtn.textContent = "Nothing ticked"; goBtn.disabled = true; }
+    else if (confirming) goBtn.textContent = `${verb} ${ticked.length}? Confirm`;
+    else goBtn.textContent = `${verb} ${ticked.length} · ${fmt(sum(ticked))}`;
+    if (busy) goBtn.disabled = true;
+  }
+  function setConfirm(on) {
+    confirming = on;
+    cancelBtn.classList.toggle("shown", on);
+    cancelBtn.inert = !on;
+    updateFooter();
+  }
+  goBtn.addEventListener("click", () => {
+    if (mode === "disk" && diskState === "idle") return scan();
+    if (!confirming) return setConfirm(true);
+    doClean();
+  });
+  cancelBtn.addEventListener("click", () => { setConfirm(false); goBtn.focus(); });
+
+  function scan() {
+    diskState = "scanning";
+    renderDisk();
+    updateFooter();
+    say($("#clean-status"), "");
+    const p = $("#progress");
+    p.classList.remove("run");
+    reflow(p);
+    p.classList.add("run");
+    setTimeout(() => {
+      diskState = "done";
+      p.classList.remove("run");
+      renderDisk();
+      updateFooter();
+      goBtn.focus({ preventScroll: true });
+    }, 2000);
+  }
+  function doClean() {
+    const isRun = mode === "run";
+    const items = isRun ? run : disk;
+    const ul = isRun ? $("#run-list") : $("#disk-list");
+    const ticked = items.filter((r) => r.on);
+    const n = ticked.length;
+    const freed = fmt(sum(ticked));
+    busy = true;
+    setConfirm(false);
+    react("clean", "sweep");
+    items.forEach((it, i) => { if (it.on) $(`.leftover[data-i="${i}"]`, ul).classList.add("going"); });
+    later(200, () => {
+      ul.classList.add("fading");
+      later(120, () => {
+        if (isRun) { run = run.filter((r) => !r.on); renderRun(); }
+        else { disk = disk.filter((r) => !r.on); renderDisk(); }
+        ul.classList.remove("fading");
+        busy = false;
+        updateFooter();
+        refreshHome();
+        say($("#clean-status"), isRun ? `Closed ${n}. Freed ${freed}.` : `Cleaned ${n}. Freed ${freed}.`);
+      });
+    });
+  }
+
+  const tabs = [$("#t-run"), $("#t-disk")];
+  function selectTab(tab, focus) {
+    tabs.forEach((t) => {
+      const sel = t === tab;
+      t.setAttribute("aria-selected", sel);
+      t.tabIndex = sel ? 0 : -1;
+      $(`#${t.getAttribute("aria-controls")}`).hidden = !sel;
+    });
+    mode = tab === tabs[0] ? "run" : "disk";
+    setConfirm(false);
+    say($("#clean-status"), "");
+    if (focus) tab.focus();
+  }
+  tabs.forEach((t) => {
+    t.addEventListener("click", () => selectTab(t, false));
+    t.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      e.preventDefault();
+      selectTab(tabs[(tabs.indexOf(t) + 1) % 2], true);
+    });
+  });
+
+  const moreBtn = $("#more-btn");
+  const pop = $("#more-pop");
+  function setMore(on, refocus) {
+    pop.classList.toggle("open", on);
+    pop.inert = !on;
+    moreBtn.setAttribute("aria-expanded", on);
+    if (!on && refocus) moreBtn.focus();
+  }
+  moreBtn.addEventListener("click", () => setMore(!pop.classList.contains("open"), false));
+  document.addEventListener("pointerdown", (e) => {
+    if (pop.classList.contains("open") && !pop.contains(e.target) && !moreBtn.contains(e.target)) setMore(false, false);
+  });
+
+  /* ---------- Keys ---------- */
+  let keys = [
+    { n: "OPENAI_API_KEY", v: "sk-p7Hq23f9a" },
+    { n: "ANTHROPIC_API_KEY", v: "sk-ant-Lw81c" },
+    { n: "STRIPE_TEST_KEY", v: "sk_test_9d2e" },
+    { n: "GITHUB_TOKEN", v: "ghp_x8Ka51b7" },
+  ];
+  const mask = (v) => "••••••••" + v.slice(-4);
+  const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  const copyIcon = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>';
+  const list = $("#key-list");
+  const search = $("#search");
+  let editing = -1;
+
+  function renderKeys() {
+    const q = search.value.trim().toLowerCase();
+    const shown = keys.map((k, i) => ({ k, i })).filter(({ k }) => k.n.toLowerCase().includes(q));
+    if (!shown.length) {
+      list.innerHTML = `<li class="empty-note">${keys.length ? `No keys match “${esc(search.value.trim())}”.` : "No keys yet."}</li>`;
+      return;
+    }
+    list.innerHTML = shown.map(({ k, i }) => `
+      <li class="key-item" data-i="${i}">
+        <button class="key-main" type="button" aria-expanded="false" aria-controls="ka-${i}">
+          <span class="key-name">${esc(k.n)}</span><span class="key-val">${esc(mask(k.v))}</span>
+        </button>
+        <div class="key-actions" id="ka-${i}" inert>
+          <div class="acts">
+            <button class="btn-text show-btn" type="button" data-act="show">Show</button>
+            <button class="btn-text" type="button" data-act="edit">Edit</button>
+            <button class="btn-text" type="button" data-act="del">Delete</button>
+          </div>
+          <div class="confirm" hidden>
+            <span class="ask">Delete?</span>
+            <button class="btn-text" type="button" data-act="yes">Yes</button>
+            <button class="btn-text" type="button" data-act="no">No</button>
+          </div>
+        </div>
+        <button class="btn-icon" type="button" data-act="copy" aria-label="Copy ${esc(k.n)}">${copyIcon}</button>
+      </li>`).join("");
+  }
+  function collapse(li) {
+    if (!li) return;
+    li.classList.remove("open");
+    $(".key-main", li).setAttribute("aria-expanded", "false");
+    $(".key-actions", li).inert = true;
+    $(".acts", li).hidden = false;
+    $(".confirm", li).hidden = true;
+  }
+  function toggleRow(li) {
+    const wasOpen = li.classList.contains("open");
+    collapse($(".key-item.open", list));
+    if (wasOpen) return;
+    li.classList.add("open");
+    $(".key-main", li).setAttribute("aria-expanded", "true");
+    $(".key-actions", li).inert = false;
+  }
+  list.addEventListener("click", (e) => {
+    const li = e.target.closest(".key-item");
+    if (!li) return;
+    const i = +li.dataset.i;
+    const act = e.target.closest("[data-act]")?.dataset.act;
+    if (act === "copy") { say($("#keys-status"), `Copied ${keys[i].n}.`); react("keys", "jiggle"); return; }
+    if (act === "show") {
+      const val = $(".key-val", li);
+      const b = e.target.closest("button");
+      const showing = b.textContent === "Hide";
+      val.textContent = showing ? mask(keys[i].v) : keys[i].v;
+      b.textContent = showing ? "Show" : "Hide";
+      return;
+    }
+    if (act === "edit") { openForm(i); return; }
+    if (act === "del") { $(".acts", li).hidden = true; $(".confirm", li).hidden = false; $('[data-act="no"]', li).focus(); return; }
+    if (act === "no") { $(".acts", li).hidden = false; $(".confirm", li).hidden = true; $('[data-act="del"]', li).focus(); return; }
+    if (act === "yes") {
+      const name = keys[i].n;
+      li.classList.add("going");
+      later(200, () => {
+        keys.splice(i, 1);
+        renderKeys();
+        refreshHome();
+        say($("#keys-status"), `Deleted ${name}.`);
+        ($(".key-main", list) || search).focus();
+      });
+      return;
+    }
+    toggleRow(li);
+  });
+
+  const form = $("#key-form");
+  const wrap = $("#keys-list-wrap");
+  const addBtn = $("#add-btn");
+  const fName = $("#f-name");
+  const fKey = $("#f-key");
+  const fShow = $("#f-show");
+  function setKeyVisible(on) {
+    fKey.type = on ? "text" : "password";
+    fShow.textContent = on ? "Hide" : "Show";
+    fShow.setAttribute("aria-pressed", on);
+    fShow.setAttribute("aria-label", on ? "Hide key" : "Show key");
+  }
+  function openForm(i) {
+    editing = i;
+    fName.value = i >= 0 ? keys[i].n : "";
+    fKey.value = i >= 0 ? keys[i].v : "";
+    setKeyVisible(false);
+    form.setAttribute("aria-label", i >= 0 ? "Edit key" : "Add key");
+    wrap.hidden = true;
+    form.hidden = false;
+    addBtn.classList.add("away");
+    addBtn.inert = true;
+    say($("#keys-status"), "");
+    fName.focus();
+  }
+  function closeForm() {
+    const ret = editing;
+    form.hidden = true;
+    wrap.hidden = false;
+    addBtn.classList.remove("away");
+    addBtn.inert = false;
+    renderKeys();
+    const li = ret >= 0 && $(`.key-item[data-i="${ret}"] .key-main`, list);
+    (li || addBtn).focus();
+    editing = -1;
+  }
+  addBtn.addEventListener("click", () => openForm(-1));
+  fShow.addEventListener("click", () => setKeyVisible(fKey.type === "password"));
+  $("#f-cancel").addEventListener("click", closeForm);
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const n = fName.value.trim();
+    const v = fKey.value.trim();
+    if (!n) return fName.focus();
+    if (!v) return fKey.focus();
+    if (editing >= 0) keys[editing] = { n, v };
+    else { keys.push({ n, v }); editing = keys.length - 1; }
+    refreshHome();
+    closeForm();
+    say($("#keys-status"), `Saved ${n}.`);
+  });
+  search.addEventListener("input", renderKeys);
+
+  /* ---------- Escape and leaving a detail ---------- */
+  function leaveDetail(id) {
+    if (id === "dict") stopListening(true);
+    if (id === "clean") { setMore(false, false); setConfirm(false); }
+    if (id === "keys" && !form.hidden) { form.hidden = true; wrap.hidden = false; addBtn.classList.remove("away"); addBtn.inert = false; editing = -1; }
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !current) return;
+    if (current === "clean" && pop.classList.contains("open")) { setMore(false, true); return; }
+    if (current === "clean" && confirming) { setConfirm(false); goBtn.focus(); return; }
+    if (current === "keys" && !form.hidden) { closeForm(); return; }
+    if (current === "keys") {
+      const open = $(".key-item.open", list);
+      if (open) { collapse(open); $(".key-main", open).focus(); return; }
+    }
+    if (current === "keys" && e.target === search && search.value) return;
+    goHome();
+  });
+
+  renderRun();
+  renderDisk();
+  renderKeys();
+  updateFooter();
+  refreshHome();
+})();
+</script>
+</body>
+</html>

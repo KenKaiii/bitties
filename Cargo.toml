@@ -11,9 +11,77 @@ path = "src/main.rs"
 [dependencies]
 electrobun = { path = ".hutch/devkit/rust-sdk" }
 getrandom = "=0.4.3"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+# Clean tool: only the process/memory/CPU half of sysinfo.
+sysinfo = { version = "=0.39.6", default-features = false, features = ["system", "user"] }
+listeners = "=0.6.1"
+# Plain HTTP to the local Ollama API (127.0.0.1, no TLS).
+ureq = { version = "=3.4.2", default-features = false, features = ["json"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.191"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "=0.6.5"
+objc2-foundation = { version = "=0.3.2", features = ["NSError", "NSFileManager", "NSProcessInfo", "NSString", "NSURL"] }
+objc2-app-kit = { version = "=0.3.2", features = ["NSRunningApplication", "NSWorkspace"] }
+# Keys tab: API keys stored as Keychain generic passwords.
+security-framework = { version = "=3.7.0", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "=0.62.2", features = [
+  "Foundation",
+  "Foundation_Collections",
+  "Globalization",
+  "Graphics_Imaging",
+  "Media_Ocr",
+  "Storage_Streams",
+  "Win32_Foundation",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Gdi",
+  "Win32_Media_Audio",
+  "Win32_Media_Audio_Endpoints",
+  "Win32_Security_Credentials",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+  "Win32_System_DataExchange",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Memory",
+  "Win32_System_Ole",
+  "Win32_System_Power",
+  "Win32_System_ProcessStatus",
+  "Win32_System_Registry",
+  "Win32_System_SystemInformation",
+  "Win32_System_SystemServices",
+  "Win32_System_Threading",
+  "Win32_System_WinRT",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
+# Dictation: Parakeet TDT 0.6B v3 (int8 ONNX) on the CPU.
+transcribe-rs = { version = "=0.3.12", features = ["onnx"] }
+# transcribe-rs 0.3.12 doesn't build against later ONNX Runtime release candidates.
+ort = "=2.0.0-rc.12"
+cpal = "=0.18.2"
+# Area recording to H.264 MP4 through Windows Graphics Capture.
+windows-capture = "=2.0.1"
+rqrr = { version = "=0.11.0", default-features = false }
+png = "=0.18.1"
+gif = "=0.14.2"
+sha2 = "=0.11.2"
+# HTTPS for the one-time speech model download, through Windows' own TLS and certificate store; Ollama stays plain HTTP.
+ureq = { version = "=3.4.2", default-features = false, features = ["json", "native-tls-no-default"] }
+
+[dev-dependencies]
+# The Windows model manifest's tests also run on the Mac (see main.rs).
+sha2 = "=0.11.2"
 
 [lints.rust]
-unsafe_code = "forbid"
+# Only src/clean (ported from Butters) allows it, for audited libc calls.
+unsafe_code = "deny"
 
 [lints.clippy]
 all = { level = "warn", priority = -1 }

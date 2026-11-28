@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bitties: cursor pills, 5 variations</title>
+<style>
+@font-face {
+  font-family: "Bricolage Grotesque";
+  font-weight: 400 800;
+  src: url("../../src/mainview/fonts/bricolage-grotesque-latin.woff2") format("woff2");
+}
+:root {
+  --paper: oklch(96% 0.014 80);
+  --wash: oklch(91% 0.018 75);
+  --ink: oklch(24% 0.03 55);
+  --muted: oklch(46% 0.03 55);
+  --accent: oklch(54% 0.17 35);
+  --accent-ink: oklch(96% 0.014 80);
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  font-family: "Bricolage Grotesque", -apple-system, sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--paper); color: var(--ink); }
+main { max-width: 880px; margin: 0 auto; padding: 40px 24px 64px; }
+h1 { margin: 0 0 8px; font-size: 28px; font-weight: 800; line-height: 1.15; }
+.lead { margin: 0 0 16px; color: var(--muted); }
+.controls { display: flex; gap: 8px; margin-bottom: 32px; }
+.controls button {
+  height: 36px; padding: 0 14px; border: 1.5px solid var(--ink); border-radius: 10px;
+  background: transparent; color: var(--ink); font: inherit; font-weight: 600; line-height: 1.25;
+}
+.controls button[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
+.controls button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.variation { margin-bottom: 40px; }
+.variation h2 { margin: 0 0 4px; font-size: 18px; font-weight: 700; line-height: 1.25; }
+.variation p { margin: 0 0 12px; color: var(--muted); font-size: 14px; }
+.scenes { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+
+/* A stand-in for whatever app is under the cursor. */
+.scene {
+  position: relative; height: 150px; overflow: hidden; border-radius: 12px;
+  background:
+    linear-gradient(oklch(98% 0.003 250) 0 0) 24px 24px / 60% 10px no-repeat,
+    linear-gradient(oklch(92% 0.004 250) 0 0) 24px 48px / 80% 8px no-repeat,
+    linear-gradient(oklch(92% 0.004 250) 0 0) 24px 64px / 70% 8px no-repeat,
+    linear-gradient(oklch(92% 0.004 250) 0 0) 24px 80px / 76% 8px no-repeat,
+    oklch(99% 0.002 250);
+  border: 1px solid oklch(88% 0.005 250);
+}
+body.dark .scene {
+  background:
+    linear-gradient(oklch(34% 0.006 250) 0 0) 24px 24px / 60% 10px no-repeat,
+    linear-gradient(oklch(28% 0.006 250) 0 0) 24px 48px / 80% 8px no-repeat,
+    linear-gradient(oklch(28% 0.006 250) 0 0) 24px 64px / 70% 8px no-repeat,
+    linear-gradient(oklch(28% 0.006 250) 0 0) 24px 80px / 76% 8px no-repeat,
+    oklch(20% 0.006 250);
+  border-color: oklch(30% 0.006 250);
+}
+.scene-label { position: absolute; left: 12px; bottom: 8px; font-size: 12px; color: oklch(50% 0.01 250); }
+body.dark .scene-label { color: oklch(72% 0.01 250); }
+.cursor { position: absolute; left: 32%; top: 30px; width: 16px; height: 24px; }
+/* 14px right and 14px below the cursor tip, like the helper's overlay. */
+.pill { position: absolute; left: calc(32% + 14px); top: 44px; }
+
+/* Shared glossy pill anatomy: body, a gloss sheen on the top half, an inner hairline. */
+.gp {
+  position: relative; display: inline-flex; align-items: center; gap: 8px;
+  height: 30px; padding: 0 14px 0 8px; border-radius: 999px;
+  font-size: 13px; font-weight: 600; line-height: 1.25; white-space: nowrap;
+  box-shadow: 0 6px 16px oklch(20% 0.03 55 / 0.28), 0 1px 2px oklch(20% 0.03 55 / 0.3);
+}
+.gp::before {
+  content: ""; position: absolute; inset: 1px 1px 50% 1px; border-radius: 999px 999px 40% 40% / 999px 999px 8px 8px;
+  background: linear-gradient(oklch(100% 0 0 / 0.38), oklch(100% 0 0 / 0.06));
+  pointer-events: none;
+}
+.gp::after {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  box-shadow: inset 0 0 0 1px oklch(100% 0 0 / 0.16), inset 0 -1px 0 oklch(0% 0 0 / 0.18);
+}
+.gp .ico { position: relative; z-index: 1; flex: none; width: 18px; height: 18px; }
+.gp span { position: relative; z-index: 1; }
+.wave-pill { width: 64px; padding: 0; justify-content: center; gap: 2px; }
+.wave-pill i { position: relative; z-index: 1; display: block; width: 3px; height: 18px; border-radius: 2px; transform-origin: center; animation: lvl 900ms var(--ease) infinite alternate; }
+.wave-pill i:nth-child(2) { animation-delay: -200ms; } .wave-pill i:nth-child(3) { animation-delay: -650ms; }
+.wave-pill i:nth-child(4) { animation-delay: -100ms; } .wave-pill i:nth-child(5) { animation-delay: -420ms; }
+.wave-pill i:nth-child(6) { animation-delay: -760ms; } .wave-pill i:nth-child(7) { animation-delay: -300ms; }
+.wave-pill i:nth-child(8) { animation-delay: -560ms; } .wave-pill i:nth-child(9) { animation-delay: -50ms; }
+@keyframes lvl { from { transform: scaleY(0.18); } to { transform: scaleY(1); } }
+
+/* The copied pill: pops in, holds, fades. Loops here only so it can be judged. */
+.copied { opacity: 0; transform-origin: left top; animation: toast 2.6s var(--ease) infinite; }
+@keyframes toast {
+  0% { opacity: 0; transform: translateY(-4px) scale(0.92); }
+  8%, 62% { opacity: 1; transform: none; }
+  78%, 100% { opacity: 0; transform: translateY(-2px) scale(0.98); }
+}
+
+/* 1. Tomato gloss */
+.v1 .gp { background: linear-gradient(oklch(60% 0.17 35), oklch(50% 0.17 33)); color: var(--accent-ink); }
+.v1 .wave-pill i { background: var(--accent-ink); }
+/* 2. Ink */
+.v2 .gp { background: linear-gradient(oklch(32% 0.03 55), oklch(22% 0.03 55)); color: var(--paper); }
+.v2 .wave-pill i { background: var(--paper); }
+.v2 .wave-pill i:nth-child(odd) { background: oklch(70% 0.15 38); }
+/* 3. Oat */
+.v3 .gp { background: linear-gradient(oklch(99% 0.01 80), oklch(93% 0.018 75)); color: var(--ink); box-shadow: 0 6px 16px oklch(20% 0.03 55 / 0.22), 0 0 0 1px oklch(80% 0.02 70); }
+.v3 .gp::before { background: linear-gradient(oklch(100% 0 0 / 0.7), oklch(100% 0 0 / 0)); }
+.v3 .wave-pill i { background: var(--accent); }
+/* 4. Ink with a tomato chip */
+.v4 .gp { background: linear-gradient(oklch(32% 0.03 55), oklch(22% 0.03 55)); color: var(--paper); padding-left: 4px; }
+.v4 .chip { position: relative; z-index: 1; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); }
+.v4 .chip .ico { width: 14px; height: 14px; }
+.v4 kbd { position: relative; z-index: 1; padding: 1px 5px; border-radius: 5px; background: oklch(100% 0 0 / 0.14); font: inherit; font-size: 12px; }
+.v4 .wave-pill i { background: var(--paper); }
+.v4 .wave-pill i:nth-child(5) { background: oklch(70% 0.15 38); }
+/* 5. Tomato with an oat face */
+.v5 .gp { background: linear-gradient(oklch(60% 0.17 35), oklch(50% 0.17 33)); color: var(--accent-ink); padding-left: 4px; }
+.v5 .face { position: relative; z-index: 1; width: 22px; height: 22px; }
+.v5 .wave-pill { background: linear-gradient(oklch(99% 0.01 80), oklch(93% 0.018 75)); box-shadow: 0 6px 16px oklch(20% 0.03 55 / 0.22), 0 0 0 1px oklch(80% 0.02 70); }
+.v5 .wave-pill::before { background: linear-gradient(oklch(100% 0 0 / 0.7), oklch(100% 0 0 / 0)); }
+.v5 .wave-pill i { background: var(--accent); }
+
+.stroke { fill: none; stroke: currentColor; stroke-width: 2.25; stroke-linecap: round; stroke-linejoin: round; }
+
+@media (prefers-reduced-motion: reduce) {
+  .copied { animation: none; opacity: 1; }
+  .wave-pill i { animation: none; transform: scaleY(0.6); }
+}
+</style>
+</head>
+<body>
+<main>
+  <h1>Cursor pills: 5 variations</h1>
+  <p class="lead">Each one pairs the "copied" pill with a matching sound-wave pill. Both sit 14px below and to the right of the cursor, where the wave is now. The copied pill loops here only so you can judge it; in the app it shows once for about 1.2 seconds.</p>
+  <div class="controls" role="group" aria-label="Background under the cursor">
+    <button type="button" data-bg="light" aria-pressed="true">Light app behind</button>
+    <button type="button" data-bg="dark" aria-pressed="false">Dark app behind</button>
+  </div>
+
+  <template id="cursor"><svg class="cursor" viewBox="0 0 16 24" aria-hidden="true"><path d="M1 1v19l5-5 3.5 7.5 3-1.4L9 13.8h7z" fill="black" stroke="white" stroke-width="1.5" stroke-linejoin="round"/></svg></template>
+  <template id="bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></template>
+
+  <section class="variation v1">
+    <h2>1. Tomato gloss</h2>
+    <p>The app's accent as a glossy sweet. Loudest and most "Bitties".</p>
+    <div class="scenes">
+      <div class="scene"><div class="pill"><div class="gp copied"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path class="stroke" d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>copied to clipboard</span></div></div><span class="scene-label">After a screenshot</span></div>
+      <div class="scene"><div class="pill"><div class="gp wave-pill" data-bars></div></div><span class="scene-label">While dictating</span></div>
+    </div>
+  </section>
+
+  <section class="variation v2">
+    <h2>2. Ink</h2>
+    <p>Deep brown, like the app's text. Quiet; the wave bars alternate oat and tomato.</p>
+    <div class="scenes">
+      <div class="scene"><div class="pill"><div class="gp copied"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" style="color: oklch(70% 0.15 38)"><path class="stroke" d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>saved to your clipboard</span></div></div><span class="scene-label">After a screenshot</span></div>
+      <div class="scene"><div class="pill"><div class="gp wave-pill" data-bars></div></div><span class="scene-label">While dictating</span></div>
+    </div>
+  </section>
+
+  <section class="variation v3">
+    <h2>3. Oat</h2>
+    <p>The app's paper colour, with tomato marks. Feels like a tiny piece of the Bitties window.</p>
+    <div class="scenes">
+      <div class="scene"><div class="pill"><div class="gp copied"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" style="color: var(--accent)"><rect x="4" y="5" width="16" height="15" rx="3" fill="currentColor"/><path d="M8 10v-2h2M14 8h2v2M8 15v2h2M16 15v2h-2" fill="none" stroke="oklch(96% 0.014 80)" stroke-width="1.6" stroke-linecap="round"/></svg><span>snap! it's on your clipboard</span></div></div><span class="scene-label">After a screenshot</span></div>
+      <div class="scene"><div class="pill"><div class="gp wave-pill" data-bars></div></div><span class="scene-label">While dictating</span></div>
+    </div>
+  </section>
+
+  <section class="variation v4">
+    <h2>4. Ink with a tomato chip</h2>
+    <p>Tells you the next step: paste with ⌘V.</p>
+    <div class="scenes">
+      <div class="scene"><div class="pill"><div class="gp copied"><span class="chip"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path class="stroke" d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span>ready to paste</span><kbd>⌘V</kbd></div></div><span class="scene-label">After a screenshot</span></div>
+      <div class="scene"><div class="pill"><div class="gp wave-pill" data-bars></div></div><span class="scene-label">While dictating</span></div>
+    </div>
+  </section>
+
+  <section class="variation v5">
+    <h2>5. Snap says hi</h2>
+    <p>Snap's little face pops up with the message. The wave pill is oat so the two read as a pair.</p>
+    <div class="scenes">
+      <div class="scene"><div class="pill"><div class="gp copied"><svg class="face" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="19" fill="oklch(96% 0.014 80)"/><rect x="16" y="7" width="8" height="5" rx="1.5" fill="oklch(54% 0.17 35)"/><rect x="9" y="11" width="22" height="19" rx="6" fill="oklch(54% 0.17 35)"/><path d="M13 17v-3h3M24 14h3v3M13 24v3h3M27 24v3h-3" fill="none" stroke="oklch(96% 0.014 80)" stroke-width="1.8" stroke-linecap="round"/><path d="M15 21q2 2 4 0M21 21q2 2 4 0" fill="none" stroke="oklch(96% 0.014 80)" stroke-width="1.8" stroke-linecap="round"/></svg><span>got it!</span></div></div><span class="scene-label">After a screenshot</span></div>
+      <div class="scene"><div class="pill"><div class="gp wave-pill" data-bars></div></div><span class="scene-label">While dictating</span></div>
+    </div>
+  </section>
+</main>
+<script>
+  const cursor = document.getElementById("cursor").content;
+  const bars = document.getElementById("bars").content;
+  document.querySelectorAll(".scene").forEach((s) => s.prepend(cursor.cloneNode(true)));
+  document.querySelectorAll("[data-bars]").forEach((p) => p.append(bars.cloneNode(true)));
+  document.querySelectorAll("[data-bg]").forEach((b) => b.addEventListener("click", () => {
+    document.body.classList.toggle("dark", b.dataset.bg === "dark");
+    document.querySelectorAll("[data-bg]").forEach((o) => o.setAttribute("aria-pressed", String(o === b)));
+  }));
+</script>
+</body>
+</html>

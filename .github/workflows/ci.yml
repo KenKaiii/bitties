@@ -50,3 +50,39 @@ jobs:
 
       - name: Test
         run: cargo test --locked
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      HUTCH_NO_UPDATE_CHECK: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Hutch
+        shell: pwsh
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP "hutch-install.ps1"
+          Invoke-WebRequest -Uri "https://hutch.blackboard.sh/hutch/install.ps1" -OutFile $installer
+          & $installer -Version 0.30.0 -NoModifyPath
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $HOME ".hutch\bin")
+
+      - name: Install dependencies
+        run: hutch run install
+
+      - name: Sync Electrobun devkit
+        run: hutch electrobun sync
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Lint, format and typecheck
+        run: hutch run check
+
+      - name: Build
+        run: hutch run build
+
+      - name: Test
+        run: cargo test --locked

@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Bitties: 5 UI variations</title>
+<style>
+	:root {
+		--bg: oklch(95% 0.008 80);
+		--ink: oklch(24% 0.02 60);
+		--muted: oklch(46% 0.015 60);
+		--rule: oklch(86% 0.01 80);
+	}
+	* { box-sizing: border-box; }
+	body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.55 ui-sans-serif, -apple-system, sans-serif; }
+	main { max-width: 720px; margin: 0 auto; padding: 48px 24px; }
+	h1 { font-size: 28px; line-height: 1.15; margin: 0 0 8px; }
+	p { margin: 0 0 32px; color: var(--muted); }
+	ol { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--rule); }
+	li { border-bottom: 1px solid var(--rule); }
+	a { display: grid; grid-template-columns: 32px 1fr; gap: 4px 16px; padding: 16px 8px; color: var(--ink); text-decoration: none; transition: background-color 120ms linear; }
+	a:hover { background: oklch(91% 0.01 80); color: var(--ink); }
+	a:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+	.n { grid-row: span 2; font-weight: 700; font-variant-numeric: tabular-nums; }
+	.t { font-weight: 650; }
+	.d { color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+	<h1>Bitties: 5 UI variations</h1>
+	<p>Each one is clickable. Sample data only. The strip under each window flips the "permissions missing" state.</p>
+	<ol>
+		<li><a href="1-dock.html"><span class="n">1</span><span class="t">Sleepy dock</span><span class="d">Light oat and tomato. Bitties sleep in a bottom dock; the one you pick wakes up.</span></a></li>
+		<li><a href="2-stickers.html"><span class="n">2</span><span class="t">Night stickers</span><span class="d">Dark indigo and lime. Sticker bitties in a left rail.</span></a></li>
+		<li><a href="3-bitmap.html"><span class="n">3</span><span class="t">1-bit</span><span class="d">Two colours, pixel bitties in the titlebar, square everything.</span></a></li>
+		<li><a href="4-stage.html"><span class="n">4</span><span class="t">One friend on stage</span><span class="d">Bold cobalt. One big bitty at a time, walking in as you switch.</span></a></li>
+		<li><a href="5-rollcall.html"><span class="n">5</span><span class="t">Roll call</span><span class="d">Clay and fern. A home list of every bitty's live state; open one to use it.</span></a></li>
+	</ol>
+</main>
+</body>
+</html>

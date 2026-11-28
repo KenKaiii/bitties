@@ -1,61 +1,102 @@
-# Electrobun Hello World
+# Bitties
 
-A simple Electrobun app to get you started with the framework.
+An all-in-one toolbox for macOS and Windows 10/11. Each tab in the window is one tool. The tools below are described with their macOS hotkeys; [Windows](#windows) lists what differs there.
 
-## What You'll See
+## Tools
 
-This hello world app demonstrates:
+Closing the window doesn't quit Bitties: it stays in the Dock with its hotkeys and dictation working. Click the Dock icon to bring the window back, and press ⌘Q to quit.
 
-- **Native Window**: A cross-platform desktop window
-- **Web-based UI**: Modern HTML, CSS, and JavaScript interface
-- **Simple Architecture**: Clean separation between the Rust main process and UI
+- **Capture**: one hotkey per job, each result straight on the clipboard.
+  - ⇧⌘4 (or _Take screenshot_) drags an area; ⇧⌘5 picks a window. For these to reach Bitties, turn off the macOS ⇧⌘4 and ⇧⌘5 shortcuts (System Settings › Keyboard › Keyboard Shortcuts › Screenshots).
+  - ⇧⌘2 drags an area and copies its text, read on-device with Apple's Vision. If the area holds a QR code, its link is copied instead. Turn off ⇧⌘2 in any app that already uses it.
+  - ⌥⇧⌘4 drags an area for AI agents: one clipboard item holds both the image and its file path (`$TMPDIR/bitties-shots/shot-<time>.png`), so it pastes into Claude Code or Codex in a terminal. Shots are deleted after a day.
+  - ⌥⇧⌘5 drags an area and records it (ScreenCaptureKit, H.264 MP4). Press it again, or click the Stop pill, to finish; recording stops by itself after 5 minutes. The clip goes on the clipboard as a file, ready for Slack or Messages. Turn on _Recordings as GIF_ for a looping GIF (10 fps, at most 800 px wide). Clips live in `$TMPDIR/bitties-clips` and are deleted after a day.
+  - ⌥⇧⌘C opens the macOS colour magnifier; clicking a pixel copies `#RRGGBB`.
+  - ⌥⇧⌘F copies the fonts (ranked by amount of text, with weights and sizes) and colours (ranked by area) of the front tab in Safari, Chrome, Arc, Brave or Edge, as CSS variables. The tab shows them as swatches; click one to copy its hex. Needs the browser's _Allow JavaScript from Apple Events_ (Safari: Develop menu; Chromium browsers: View › Developer) and, the first time, permission under Privacy & Security › Automation.
 
-## Getting Started
+  Bitties swallows its own hotkeys so the front app never acts on them too. Allow Bitties under Privacy & Security › Accessibility and Screen Recording.
 
-1. Install dependencies:
+- **Dictation**: hold fn and talk; let go and the text is pasted where your cursor is and kept on the clipboard. Uses Apple's on-device speech model (SpeechAnalyzer, macOS 26+) mutes system audio while listening, and shows a live sound wave beside the cursor. Turn on _Tidy up what I say_ to have Apple Intelligence remove filler words, apply self-corrections ("no wait", "I mean") and turn spoken "new line", "comma" or "question mark" into the real thing; it adds a second or two, and Bitties pastes the raw text if the model is unavailable, takes over 6 seconds or changes the length suspiciously. Set System Settings › Keyboard › "Press globe key to" to Do Nothing, and allow Bitties under Microphone, Input Monitoring and Accessibility. macOS checks these permissions on whatever launched the app, so test dictation with `hutch run open` rather than `hutch run dev` from a terminal.
+- **Utilities**: one-click switches for Keep awake (like Caffeine), Dark mode, Hide desktop icons, Show hidden files and Auto-hide Dock, plus Sleep display. Dark mode asks once for permission to control System Events. _Clipboard_: _Clean copied links_ strips tracking parameters (`utm_*`, `fbclid`, `gclid` and friends, plus `si` on YouTube and Spotify and `s`/`t` on X) and unwraps Google and Facebook redirect links as you copy them; copies marked concealed or transient, like password managers', are never read. ⌥⇧⌘V pastes the clipboard as plain text, then puts its formatting back. Switches are saved in `prefs.json` in Bitties' app data folder.
+- **Clean**: keeps a busy dev machine running smooth. _Running_ lists leftovers (dev and MCP servers whose terminal is gone, idle agent sessions, idle Docker containers, old Docker images and build cache, loaded Ollama models) with what each holds and why; safe leftovers are pre-ticked and nothing closes until you confirm. Apps are asked to quit first; force close is offered only after that fails, and asks again. _Protected_ shows what Bitties never suggests (the app in front, recently used, system, Bitties itself) and _What's working the fan_ shows the busiest processes over the last 30 minutes. _Disk_ (Deep clean) finds package caches, build folders of projects you haven't touched in 1, 3 or 6 months, Xcode and simulator leftovers, and downloaded models; rebuildable caches are deleted and everything else goes to the Trash. With Alerts on, macOS notifications warn about low memory, heat, a maxed-out CPU (each at most every 30 minutes) or a memory leak (once per process). Deep clean may ask for access to folders like Desktop and Documents. Settings and a log (`clean.log`) live in Bitties' app data folder.
+- **Keys**: save API keys by name and search them as you type; copy, show, edit or delete one (delete asks first). Switch to **Clients** to save a client's keys too: client name, key name and key, listed under each client. Keys are stored in your macOS Keychain (your own under service `com.bitties.app.api-keys`, clients' under `com.bitties.app.client-keys`), never in a file. Shown keys are hidden again when you leave the tab. After a rebuild, macOS may ask once to let Bitties read a key.
 
-   ```bash
-   hutch run install
-   ```
+## Windows
 
-2. Run in development mode:
+The same tabs and tools, with Ctrl in place of ⌘ and Alt in place of ⌥:
 
-   ```bash
-   hutch run dev
-   ```
+| Tool                         | macOS     | Windows                                                                                          |
+| ---------------------------- | --------- | ------------------------------------------------------------------------------------------------ |
+| Drag an area / pick a window | ⇧⌘4 / ⇧⌘5 | Ctrl+Shift+4 / Ctrl+Shift+5 (Space switches between them)                                        |
+| Text or a QR link            | ⇧⌘2       | Ctrl+Shift+2 (text read with Windows' own OCR)                                                   |
+| Image and path for agents    | ⌥⇧⌘4      | Ctrl+Alt+Shift+4                                                                                 |
+| Record an area               | ⌥⇧⌘5      | Ctrl+Alt+Shift+5 (Windows Graphics Capture; Windows 10 may show a yellow border while recording) |
+| A colour                     | ⌥⇧⌘C      | Ctrl+Alt+Shift+C (Bitties' own loupe)                                                            |
+| Paste as plain text          | ⌥⇧⌘V      | Ctrl+Alt+Shift+V                                                                                 |
+| Dictation                    | hold fn   | hold Ctrl+Win                                                                                    |
 
-3. Build for production:
+- **Dictation** runs NVIDIA's Parakeet TDT 0.6B v3 (int8 ONNX, from [istupakov/parakeet-tdt-0.6b-v3-onnx](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx)) on the CPU, so nothing leaves the PC. The first time you hold Ctrl+Win, Bitties downloads the model (about 670 MB, once) from a pinned commit and checks every file's SHA-256; an interrupted download resumes where it stopped. It lives in `models/` in Bitties' app data folder. _Tidy up what I say_ uses built-in rules instead of Apple Intelligence: it drops "um" and "uh" and turns spoken "comma", "full stop" or "period", "question mark", "new line" and "new paragraph" into the real thing. Allow the microphone in Settings › Privacy & security › Microphone and turn on _Let desktop apps access your microphone_.
+- **Closing the window** leaves Bitties running in the notification area by the clock, so its hotkeys keep working. To quit, use _Quit Bitties_ on its Bitties icon, which also has _Open Bitties_.
+- **Pasting** (dictation and plain-text paste) can't reach apps running as administrator; the text stays on your clipboard to paste yourself.
+- **Utilities**: Show hidden files changes File Explorer's setting, and _Auto-hide Dock_ becomes _Auto-hide taskbar_.
+- **Keys** are stored in Windows Credential Manager (generic credentials named `com.bitties.app.api-keys/<name>` and `com.bitties.app.client-keys/<client>…`), at most 2,560 bytes each. Copied keys are kept out of Windows' clipboard history.
+- **Clean**: apps are closed through their windows, and Deep clean sends files to the Recycle Bin.
+- The page style kit (⌥⇧⌘F) is macOS-only; it reads browser tabs through Apple Events.
+- Bitties isn't code-signed yet, so the first launch shows a SmartScreen warning: choose _More info_ › _Run anyway_.
 
-   ```bash
-   hutch run build
-   ```
+## Development
 
-## Project Structure
+```bash
+hutch run install
+hutch electrobun sync
+hutch run dev
+```
+
+- Check: `hutch run check`
+- Test: `cargo test --locked`
+- Build: `hutch run build`
+- Type-check the Windows build from a Mac: `rustup target add x86_64-pc-windows-msvc`, then `cargo clippy --target x86_64-pc-windows-msvc --all-targets --locked -- -D warnings`. CI builds and tests on Windows too.
+
+## Structure
 
 ```
 src/
-├── main.rs           # Rust main process - creates and manages windows
-└── mainview/
-    ├── index.html    # Your app's UI
-    ├── index.css     # Styles
-    └── index.ts      # View logic
+├── main.rs         # Rust main process: window, global shortcut, UI bridge
+├── dictation.rs    # Runs the dictation helper (Swift on macOS, src/win on Windows), relays its events
+├── dictation/      # Swift helper, built by build.rs from every .swift file here
+│   ├── main.swift      # fn-key dictation, event taps, overlays, sounds, command loop
+│   ├── capture.swift   # Text and QR reading (Vision), agent shots, colour picker
+│   ├── recorder.swift  # Area selection, ScreenCaptureKit recording, GIF writer
+│   ├── clipboard.swift # Link watcher, paste as plain text
+│   └── tidy.swift      # Dictation tidy-up with Apple's on-device model
+├── win/            # Windows: the Swift helper's commands and events, in process
+│   ├── mod.rs          # Command parser, event emitter, helper thread and timers
+│   ├── keyboard.rs     # Ctrl+Win hold-to-talk, hotkeys, keycaps (low-level hook)
+│   ├── dictate.rs      # Listen, transcribe with Parakeet, tidy, paste
+│   ├── audio.rs        # Microphone (WASAPI), muting, chirps
+│   ├── model.rs        # Pinned speech model download (manifest.rs: files and hashes)
+│   ├── select.rs       # Area and window pickers over a frozen screen
+│   ├── capture.rs      # Screenshots, OCR and QR, agent shots
+│   ├── recorder.rs     # Area recording to MP4 or GIF
+│   ├── colour.rs       # Colour loupe
+│   ├── clipboard.rs    # Clipboard formats, link watcher, paste as plain text
+│   └── overlay.rs      # Pills by the cursor and the scoop (draw.rs paints them)
+├── tidy_rules.rs   # Windows "Tidy up": filler words and spoken punctuation
+├── screenshot.rs   # Area/window/text/agent capture (macOS screencapture, Windows src/win)
+├── links.rs        # Clean copied links: tracking parameters and redirects
+├── webstyle.rs     # Page style kit: front browser tab's fonts and colours
+├── prefs.rs        # Capture and clipboard switches (prefs.json)
+├── utilities.rs    # Utilities tab: system toggles (macOS: caffeinate, defaults, osascript; Windows: Win32)
+├── keys.rs         # Keys tab: API keys in the macOS Keychain or Windows Credential Manager
+├── clean/          # Clean tab engine, ported from Butters (see Credits)
+│   ├── app.rs      # State, operations the page calls, background watch, alerts
+│   ├── engine/     # Groups processes and decides suggest / protect / leave alone
+│   ├── actions.rs  # Closing, re-checked right before acting
+│   ├── deepclean.rs  # Deep clean: find, measure and remove disk leftovers
+│   └── …           # services (Docker, Ollama), sampler, trends, alerts, platform
+└── mainview/       # Tabbed webview UI (HTML/CSS/TS); clean.ts and keys.ts drive the Clean and Keys tabs, platform.ts the per-OS text
 ```
 
-## Next Steps
+## Credits
 
-Ready to build something more complex? Check out:
-
-- **[Documentation](https://framework.blackboard.sh/electrobun/)** - Learn about all Electrobun features
-- **[Examples](https://github.com/blackboardsh/electrobun/tree/main/playground)** - See advanced features like RPC, menus, and system tray
-- **[GitHub](https://github.com/blackboardsh/electrobun)** - Star the repo and join the community
-
-### Add More Features
-
-Want to extend this app? Try adding:
-
-- RPC communication between Bun and webview
-- Native menus and system tray
-- File dialogs and system integration
-- Multiple windows and views
-
-Happy building! 🚀
+The Clean tab's engine is ported from [Butters](https://github.com/KenKaiii/butters) (MIT, © 2026 KenKai) at commit 271f33c, with its safety rules and tests unchanged, including its Windows platform code. Windows dictation uses [transcribe-rs](https://github.com/cjpais/transcribe-rs) and the Parakeet ONNX export by [istupakov](https://github.com/istupakov/onnx-asr) of NVIDIA's Parakeet TDT 0.6B v3 (CC-BY-4.0).

@@ -3,44 +3,364 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Hello Electrobun!</title>
+    <title>Bitties</title>
     <link rel="stylesheet" href="index.css">
 </head>
 <body>
-    <div class="container">
-        <h1>Hello Electrobun! 🎉</h1>
-        <p class="subtitle">A fast, cross-platform desktop app framework</p>
-        
-        <div class="welcome-section">
-            <p>Welcome to your first Electrobun app! This framework combines the power of Bun with native desktop capabilities.</p>
-            
-            <h2>What is Electrobun?</h2>
-            <ul>
-                <li><strong>Fast:</strong> Built on Bun's lightning-fast JavaScript runtime</li>
-                <li><strong>Native:</strong> Access to system APIs like menus, trays, and file dialogs</li>
-                <li><strong>Cross-platform:</strong> Works on macOS, Windows, and Linux</li>
-                <li><strong>Web-based UI:</strong> Use familiar HTML, CSS, and JavaScript for your interface</li>
-            </ul>
-            
-            <h2>Get Started</h2>
-            <p>Ready to build something amazing? Check out the documentation and examples:</p>
-            
-            <div class="links">
-                <a href="https://electrobun.dev/" class="doc-link">
-                    📚 Electrobun
-                </a>
-                <a href="https://github.com/blackboardsh/electrobun" class="doc-link">
-                    🐙 GitHub Repository
-                </a>
-                <a href="https://framework.blackboard.sh/electrobun/apis/main/" class="doc-link">
-                    💡 Api Docs
-                </a>
-            </div>
-        </div>
-
-        <div class="footer">
-            <p>Edit <code>src/bun/index.ts</code> and <code>src/mainview/</code> to customize your app</p>
-        </div>
+    <div class="titlebar electrobun-webkit-app-region-drag">
+        <!-- Each tab's main control lives up here, right-aligned; data-for-panel shows it with its tab. -->
+        <button class="secondary small electrobun-webkit-app-region-no-drag" type="button" id="take-screenshot" data-for-panel="panel-screenshot">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
+            Take screenshot
+        </button>
+        <fieldset class="segmented electrobun-webkit-app-region-no-drag" id="clean-switch" data-for-panel="panel-clean" hidden>
+            <legend class="visually-hidden">What to clean</legend>
+            <button class="segment" type="button" data-clean-view="running" aria-pressed="true">Running</button>
+            <button class="segment" type="button" data-clean-view="disk" aria-pressed="false">Disk</button>
+        </fieldset>
+        <fieldset class="segmented electrobun-webkit-app-region-no-drag" id="keys-switch" data-for-panel="panel-keys" hidden>
+            <legend class="visually-hidden">Whose keys</legend>
+            <button class="segment" type="button" data-keys-view="mine" aria-pressed="true">Mine</button>
+            <button class="segment" type="button" data-keys-view="clients" aria-pressed="false">Clients</button>
+        </fieldset>
+        <button class="secondary small electrobun-webkit-app-region-no-drag" type="button" id="keys-add" data-for-panel="panel-keys" hidden>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>
+            Add key
+        </button>
     </div>
+
+    <main>
+        <section class="panel panel-scroll" role="tabpanel" id="panel-screenshot" aria-labelledby="tab-screenshot">
+            <header class="head head-bar">
+                <h1>Capture</h1>
+                <div class="more-wrap">
+                    <button class="icon-button" type="button" id="capture-more-button" aria-label="More" aria-expanded="false" aria-controls="capture-more">
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
+                    </button>
+                    <div class="pop" id="capture-more" hidden>
+                        <label class="pop-row">
+                            <span class="row-text">
+                                <span class="row-label">Save recordings as GIF</span>
+                                <span class="row-desc">Smaller and plays anywhere</span>
+                            </span>
+                            <input class="switch" type="checkbox" data-pref="gif-clips" disabled>
+                        </label>
+                        <section class="pop-more style-kit" aria-labelledby="style-kit-title" data-mac-only>
+                            <h2 class="pop-title" id="style-kit-title">Last page style</h2>
+                            <p class="pop-note" id="style-host">Press ⌥⇧⌘F with a page open in Safari, Chrome, Arc, Brave or Edge.</p>
+                            <ul class="swatches" id="style-colours" aria-label="Colours, click to copy" hidden></ul>
+                            <ul class="style-fonts" id="style-fonts" aria-label="Fonts" hidden></ul>
+                        </section>
+                    </div>
+                </div>
+                <p class="status" id="screenshot-status" role="status" aria-live="polite"></p>
+            </header>
+
+            <section aria-labelledby="shots-title">
+                <h2 class="section-label" id="shots-title">Screenshots and recordings</h2>
+                <ul class="rows">
+                    <li class="row">
+                        <span class="row-label">Drag an area</span>
+                        <p class="keycaps small-caps"><kbd data-key="shift">⇧</kbd><kbd data-key="cmd">⌘</kbd><kbd data-key="4">4</kbd></p>
+                    </li>
+                    <li class="row">
+                        <span class="row-label">Pick a window</span>
+                        <p class="keycaps small-caps"><kbd data-key="shift">⇧</kbd><kbd data-key="cmd">⌘</kbd><kbd data-key="5">5</kbd></p>
+                    </li>
+                    <li class="row">
+                        <span class="row-label">Image and path for agents</span>
+                        <p class="keycaps small-caps"><kbd data-key="alt">⌥</kbd><kbd data-key="shift">⇧</kbd><kbd data-key="cmd">⌘</kbd><kbd data-key="4">4</kbd></p>
+                    </li>
+                    <li class="row">
+                        <span class="row-text">
+                            <span class="row-label">Record an area</span>
+                            <span class="row-desc">Press again to stop</span>
+                        </span>
+                        <p class="keycaps small-caps"><kbd data-key="alt">⌥</kbd><kbd data-key="shift">⇧</kbd><kbd data-key="cmd">⌘</kbd><kbd data-key="5">5</kbd></p>
+                    </li>
+                </ul>
+            </section>
+
+            <section class="group" aria-labelledby="copy-title">
+                <h2 class="section-label" id="copy-title">Copy from the screen</h2>
+                <ul class="rows">
+                    <li class="row">
+                        <span class="row-label">Text or a QR link</span>
+                        <p class="keycaps small-caps"><kbd data-key="shift">⇧</kbd><kbd data-key="cmd">⌘</kbd><kbd data-key="2">2</kbd></p>
+                    </li>
+                    <li class="row">
+                        <span class="row-label">A colour</span>
+                        <p class="keycaps small-caps"><kbd data-key="alt">⌥</kbd><kbd data-key="shift">⇧</kbd><kbd data-key="cmd">⌘</kbd><kbd>C</kbd></p>
+                    </li>
+                    <li class="row" data-mac-only>
+                        <span class="row-label">A page's fonts and colours</span>
+                        <p class="keycaps small-caps"><kbd data-key="alt">⌥</kbd><kbd data-key="shift">⇧</kbd><kbd data-key="cmd">⌘</kbd><kbd>F</kbd></p>
+                    </li>
+                </ul>
+            </section>
+
+            <details class="help" id="screenshot-help">
+                <summary>Shortcut not working?</summary>
+                <p data-win="Another app may already use these shortcuts, such as Snipping Tool, a screenshot tool or a game overlay. Turn its shortcut off or quit it, then try again.">Turn off the macOS ⇧⌘4 and ⇧⌘5 in System Settings › Keyboard › Keyboard Shortcuts › Screenshots, and turn off ⇧⌘2 in any app that already uses it. Then allow Bitties under Accessibility and Screen Recording in Privacy &amp; Security; recording needs Screen Recording too.</p>
+                <p data-mac-only>For page styles, turn on Allow JavaScript from Apple Events: in Safari it's in the Develop menu, in Chrome, Brave and Edge it's under View › Developer.</p>
+            </details>
+        </section>
+
+        <section class="panel panel-scroll" role="tabpanel" id="panel-dictation" aria-labelledby="tab-dictation" hidden>
+            <header class="head">
+                <h1>Dictation</h1>
+                <p class="status" id="dictation-status" role="status" aria-live="polite">Starting dictation…</p>
+            </header>
+
+            <p class="say">Hold <kbd data-key="fn">fn</kbd> and talk.</p>
+
+            <div class="dict-stage">
+                <div class="wave" id="dictation-wave" aria-hidden="true">
+                    <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+                </div>
+                <div class="last-dictation" id="dictation-last" hidden>
+                    <h2 class="section-label">Last dictation</h2>
+                    <p class="transcript" id="dictation-text"></p>
+                </div>
+            </div>
+
+            <ul class="rows dict-rows">
+                <li>
+                    <label class="row">
+                        <span class="row-text">
+                            <span class="row-label">Tidy up what I say</span>
+                            <span class="row-desc" data-win="Drops um and uh, and turns &quot;comma&quot; or &quot;new line&quot; into the real thing">Drops filler words and applies "I mean" fixes; adds a second or two</span>
+                        </span>
+                        <input class="switch" type="checkbox" data-pref="tidy-dictation" aria-describedby="tidy-note" disabled>
+                    </label>
+                </li>
+            </ul>
+            <p class="hint tidy-note" id="tidy-note" hidden></p>
+
+            <details class="help" id="dictation-help">
+                <summary data-win="Ctrl+Win not working?">fn key not working?</summary>
+                <p data-win="Allow the microphone in Settings › Privacy &amp; security › Microphone, and turn on &quot;Let desktop apps access your microphone&quot;. The first time, Bitties downloads its speech model (670 MB). It can't paste into apps running as administrator; the text is still on your clipboard.">In System Settings › Keyboard, set "Press globe key to" to Do Nothing. Then allow Bitties under Microphone, Input Monitoring and Accessibility in Privacy &amp; Security.</p>
+            </details>
+        </section>
+
+        <section class="panel panel-scroll" role="tabpanel" id="panel-utilities" aria-labelledby="tab-utilities" hidden>
+            <header class="head">
+                <h1>Utilities</h1>
+                <p class="status" id="utilities-status" role="status" aria-live="polite"></p>
+            </header>
+
+            <ul class="rows">
+                <li>
+                    <label class="row">
+                        <span class="row-text">
+                            <span class="row-label">Keep awake</span>
+                            <span class="row-desc">While Bitties is open</span>
+                        </span>
+                        <input class="switch" type="checkbox" data-utility="keep-awake" disabled>
+                    </label>
+                </li>
+                <li>
+                    <label class="row">
+                        <span class="row-label">Dark mode</span>
+                        <input class="switch" type="checkbox" data-utility="dark-mode" disabled>
+                    </label>
+                </li>
+                <li>
+                    <label class="row">
+                        <span class="row-label">Hide desktop icons</span>
+                        <input class="switch" type="checkbox" data-utility="hide-desktop-icons" disabled>
+                    </label>
+                </li>
+                <li>
+                    <label class="row">
+                        <span class="row-text">
+                            <span class="row-label">Show hidden files</span>
+                            <span class="row-desc" data-win="In File Explorer">Restarts Finder</span>
+                        </span>
+                        <input class="switch" type="checkbox" data-utility="show-hidden-files" disabled>
+                    </label>
+                </li>
+                <li>
+                    <label class="row">
+                        <span class="row-label" data-win="Auto-hide taskbar">Auto-hide Dock</span>
+                        <input class="switch" type="checkbox" data-utility="auto-hide-dock" disabled>
+                    </label>
+                </li>
+                <li class="row">
+                    <span class="row-label" id="sleep-display-label">Sleep display</span>
+                    <button class="secondary small" type="button" id="sleep-display" aria-describedby="sleep-display-label">Sleep now</button>
+                </li>
+            </ul>
+
+            <section class="group" aria-labelledby="clipboard-title">
+                <h2 class="section-label" id="clipboard-title">Clipboard</h2>
+                <ul class="rows">
+                    <li>
+                        <label class="row">
+                            <span class="row-text">
+                                <span class="row-label">Clean copied links</span>
+                                <span class="row-desc">Strips tracking like utm_ and fbclid</span>
+                            </span>
+                            <input class="switch" type="checkbox" data-pref="clean-links" disabled>
+                        </label>
+                    </li>
+                    <li class="row">
+                        <span class="row-label">Paste as plain text</span>
+                        <p class="keycaps small-caps"><kbd data-key="alt">⌥</kbd><kbd data-key="shift">⇧</kbd><kbd data-key="cmd">⌘</kbd><kbd>V</kbd></p>
+                    </li>
+                </ul>
+            </section>
+        </section>
+
+        <section class="panel panel-clean" role="tabpanel" id="panel-clean" aria-labelledby="tab-clean" hidden>
+            <header class="head head-split">
+                <div class="title-row">
+                    <h1>Clean</h1>
+                    <p class="clean-level" id="clean-level" data-level="unknown"></p>
+                </div>
+                <div class="more-wrap">
+                    <button class="icon-button" type="button" id="clean-more-button" aria-label="More" aria-expanded="false" aria-controls="clean-more">
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
+                    </button>
+                    <div class="pop" id="clean-more" hidden>
+                        <label class="pop-row">
+                            <span class="row-text">
+                                <span class="row-label">Alerts</span>
+                                <span class="row-desc" data-win="When your PC is struggling">When your Mac is struggling</span>
+                            </span>
+                            <input class="switch" type="checkbox" id="clean-alerts" disabled>
+                        </label>
+                        <label class="pop-row">
+                            <span class="row-label">Disk tick age</span>
+                            <select class="select" id="clean-days" disabled>
+                                <option value="30">1 month</option>
+                                <option value="90">3 months</option>
+                                <option value="180">6 months</option>
+                            </select>
+                        </label>
+                        <details class="pop-more" id="protected-box">
+                            <summary class="pop-summary">Protected <span class="pop-count" id="protected-count"></span></summary>
+                            <p class="pop-note">Bitties never suggests closing these.</p>
+                            <ul class="clean-list" id="protected-list" aria-label="Protected"></ul>
+                        </details>
+                        <details class="pop-more" id="fan-box">
+                            <summary class="pop-summary">What's working the fan</summary>
+                            <p class="pop-note" id="fan-note">Bitties needs a few minutes of history.</p>
+                            <ul class="clean-list" id="fan-list" aria-label="Busiest in the last 30 minutes"></ul>
+                        </details>
+                    </div>
+                </div>
+            </header>
+
+            <div class="meters">
+                <div class="meter">
+                    <span class="meter-text">
+                        <span id="meter-mem-label">Memory</span>
+                        <span class="meter-value" id="meter-mem-value">…</span>
+                    </span>
+                    <meter class="meter-bar" id="meter-mem" aria-labelledby="meter-mem-label" min="0" max="1" value="0"></meter>
+                </div>
+                <div class="meter">
+                    <span class="meter-text">
+                        <span id="meter-cpu-label">CPU</span>
+                        <span class="meter-value" id="meter-cpu-value">…</span>
+                    </span>
+                    <meter class="meter-bar" id="meter-cpu" aria-labelledby="meter-cpu-label" min="0" max="1" value="0"></meter>
+                </div>
+            </div>
+
+            <div class="clean-views">
+                <div class="clean-view" id="clean-running">
+                    <p class="clean-empty" id="running-empty">Checking what's running…</p>
+                    <ul class="clean-list" id="running-list" aria-label="Running leftovers"></ul>
+                    <button class="link" type="button" id="clean-sweep" hidden>Tick the end-of-day sweep</button>
+                </div>
+
+                <div class="clean-view" id="clean-disk" hidden>
+                    <div class="deep-progress" id="deep-progress" hidden>
+                        <p class="deep-step" id="deep-step">Looking…</p>
+                        <progress class="meter-bar" id="deep-bar" aria-labelledby="deep-step" max="1" value="0"></progress>
+                    </div>
+                    <p class="clean-empty" id="deep-empty" hidden></p>
+                    <div id="deep-list"></div>
+                    <button class="link" type="button" id="deep-rescan" hidden>Look again</button>
+                </div>
+            </div>
+
+            <div class="clean-footer">
+                <p class="status" id="clean-status" role="status" aria-live="polite"></p>
+                <div class="clean-actions">
+                    <button class="quiet" type="button" id="clean-cancel" hidden>Cancel</button>
+                    <button class="primary clean-go" type="button" id="clean-go" disabled>Nothing ticked</button>
+                </div>
+            </div>
+        </section>
+
+        <section class="panel panel-keys" role="tabpanel" id="panel-keys" aria-labelledby="tab-keys" hidden>
+            <header class="head">
+                <h1>Keys</h1>
+                <p class="status" id="keys-status" role="status" aria-live="polite"></p>
+            </header>
+
+            <form class="keys-form" id="keys-form" aria-labelledby="keys-form-title" novalidate hidden>
+                <h2 class="section-label" id="keys-form-title">New key</h2>
+                <div class="field-block" id="keys-client-block" hidden>
+                    <label class="field-label" for="keys-client">Client</label>
+                    <input class="field" type="text" id="keys-client" maxlength="100" autocomplete="off" spellcheck="false" list="keys-client-options">
+                    <datalist id="keys-client-options"></datalist>
+                </div>
+                <div class="field-block">
+                    <label class="field-label" id="keys-name-label" for="keys-name">Name</label>
+                    <input class="field mono" type="text" id="keys-name" maxlength="100" autocomplete="off" spellcheck="false" required>
+                </div>
+                <div class="field-block">
+                    <label class="field-label" for="keys-value">Key</label>
+                    <div class="field-group">
+                        <input class="field mono" type="password" id="keys-value" autocomplete="off" spellcheck="false" aria-describedby="keys-value-hint">
+                        <button class="quiet small reveal" type="button" id="keys-value-toggle" aria-controls="keys-value" aria-label="Show key">Show</button>
+                    </div>
+                    <p class="field-hint" id="keys-value-hint" hidden>Leave empty to keep the current key.</p>
+                </div>
+                <p class="field-error" id="keys-form-error" role="alert"></p>
+                <div class="keys-form-actions">
+                    <button class="secondary" type="button" id="keys-cancel">Cancel</button>
+                    <button class="primary" type="submit" id="keys-save">Save</button>
+                </div>
+            </form>
+
+            <label class="visually-hidden" id="keys-search-label" for="keys-search">Search keys by name</label>
+            <input class="field keys-search" type="search" id="keys-search" placeholder="Search keys" autocomplete="off" spellcheck="false" aria-controls="keys-list">
+
+            <p class="clean-empty" id="keys-empty">Loading your keys…</p>
+            <ul class="keys-list" id="keys-list" aria-label="Saved keys"></ul>
+        </section>
+    </main>
+
+    <div class="dock" role="tablist" aria-label="Tools">
+        <button class="tab" type="button" role="tab" id="tab-screenshot" title="Capture" aria-label="Capture" aria-controls="panel-screenshot" aria-selected="true">
+            <svg class="bitty bitty-snap" viewBox="0 0 40 40" aria-hidden="true" focusable="false"><g class="b-all"><rect class="b-fill" x="15" y="5" width="10" height="7" rx="2"/><rect class="b-fill" x="6" y="10" width="28" height="24" rx="7"/><path class="b-mark" d="M11 18v-4h4M25 14h4v4M11 25v4h4M29 25v4h-4"/><g class="b-open"><g class="b-blink"><circle class="b-eye" cx="16" cy="21.5" r="2.3"/><circle class="b-eye" cx="24" cy="21.5" r="2.3"/></g></g><g class="b-closed"><path class="b-lid" d="M13.3 21.1q2.7 2.43 5.4 0"/><path class="b-lid" d="M21.3 21.1q2.7 2.43 5.4 0"/></g><path class="b-rays" d="M7 7 4 4M33 7l3-3"/></g></svg>
+            <span class="tab-label" aria-hidden="true">Snap</span>
+        </button>
+        <button class="tab" type="button" role="tab" id="tab-dictation" title="Dictation" aria-label="Dictation" aria-controls="panel-dictation" aria-selected="false">
+            <svg class="bitty bitty-hum" viewBox="0 0 40 40" aria-hidden="true" focusable="false"><g class="b-all"><path class="b-stroke" d="M8 19a12 12 0 0 0 24 0M20 31v4M14 36.5h12"/><rect class="b-fill" x="12" y="3" width="16" height="25" rx="8"/><g class="b-open"><g class="b-blink"><circle class="b-eye" cx="16.5" cy="13.5" r="2"/><circle class="b-eye" cx="23.5" cy="13.5" r="2"/></g></g><g class="b-closed"><path class="b-lid" d="M14.1 13.1q2.4 2.16 4.8 0"/><path class="b-lid" d="M21.1 13.1q2.4 2.16 4.8 0"/></g><ellipse class="b-mouth" cx="20" cy="21" rx="3" ry="2.6"/></g></svg>
+            <span class="tab-label" aria-hidden="true">Hum</span>
+        </button>
+        <button class="tab" type="button" role="tab" id="tab-utilities" title="Utilities" aria-label="Utilities" aria-controls="panel-utilities" aria-selected="false">
+            <svg class="bitty bitty-flip" viewBox="0 0 40 40" aria-hidden="true" focusable="false"><g class="b-all"><rect class="b-fill" x="9" y="27" width="5" height="7" rx="2"/><rect class="b-fill" x="26" y="27" width="5" height="7" rx="2"/><rect class="b-fill" x="3" y="10" width="34" height="20" rx="10"/><g class="b-knob"><circle class="b-knobfill" cx="13" cy="20" r="7.5"/><g class="b-open"><g class="b-blink"><circle class="b-eye" cx="10.5" cy="19.5" r="1.6"/><circle class="b-eye" cx="15.5" cy="19.5" r="1.6"/></g></g><g class="b-closed"><path class="b-lid" d="M8.5 19.1q2 1.8 4 0"/><path class="b-lid" d="M13.5 19.1q2 1.8 4 0"/></g></g></g></svg>
+            <span class="tab-label" aria-hidden="true">Flip</span>
+        </button>
+        <button class="tab" type="button" role="tab" id="tab-clean" title="Clean" aria-label="Clean" aria-controls="panel-clean" aria-selected="false">
+            <svg class="bitty bitty-dusty" viewBox="0 0 40 40" aria-hidden="true" focusable="false"><g class="b-all"><rect class="b-fill" x="18.5" y="2" width="3" height="16" rx="1.5"/><path class="b-fill b-soft" d="M11 16h18l5 17q-14 4-28 0z"/><path class="b-mark" d="M12 30v2.5M17 30.5v3M23 30.5v3M28 30v2.5"/><g class="b-open"><g class="b-blink"><circle class="b-eye" cx="16" cy="23" r="2.2"/><circle class="b-eye" cx="24" cy="23" r="2.2"/></g></g><g class="b-closed"><path class="b-lid" d="M13.4 22.6q2.6 2.34 5.2 0"/><path class="b-lid" d="M21.4 22.6q2.6 2.34 5.2 0"/></g></g></svg>
+            <span class="tab-label" aria-hidden="true">Dusty</span>
+        </button>
+        <button class="tab" type="button" role="tab" id="tab-keys" title="Keys" aria-label="Keys" aria-controls="panel-keys" aria-selected="false">
+            <svg class="bitty bitty-kee" viewBox="0 0 40 40" aria-hidden="true" focusable="false"><g class="b-all"><rect class="b-fill" x="21" y="16.5" width="17" height="7" rx="2.5"/><rect class="b-fill" x="28" y="21" width="3.5" height="7" rx="1.5"/><rect class="b-fill" x="33.5" y="21" width="3.5" height="9" rx="1.5"/><circle class="b-fill" cx="13" cy="20" r="11"/><g class="b-open"><g class="b-blink"><circle class="b-eye" cx="9.5" cy="19" r="2.3"/><circle class="b-eye" cx="16.5" cy="19" r="2.3"/></g></g><g class="b-closed"><path class="b-lid" d="M6.8 18.6q2.7 2.43 5.4 0"/><path class="b-lid" d="M13.8 18.6q2.7 2.43 5.4 0"/></g></g></svg>
+            <span class="tab-label" aria-hidden="true">Kee</span>
+        </button>
+    </div>
+
+    <div class="flash" id="flash" aria-hidden="true"></div>
+
+    <script src="index.js"></script>
 </body>
 </html>

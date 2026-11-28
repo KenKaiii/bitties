@@ -1,14 +1,176 @@
 use electrobun::{Core, Rect, WebviewCallbacks, WebviewOptions, WindowCallbacks, WindowOptions};
-use std::sync::OnceLock;
+use std::ffi::c_char;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::Duration;
+
+mod clean;
+mod dictation;
+mod keys;
+mod links;
+mod prefs;
+mod screenshot;
+// Only Windows dictation uses it; macOS tidies with Apple Intelligence.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod tidy_rules;
+mod utilities;
+mod webstyle;
+#[cfg(windows)]
+mod win;
+// The Windows helper's platform-neutral parts, so their tests run on the Mac too.
+#[cfg(all(test, not(windows)))]
+#[path = "win/ico.rs"]
+#[allow(dead_code)]
+mod win_ico;
+#[cfg(all(test, not(windows)))]
+#[path = "win/manifest.rs"]
+#[allow(
+    dead_code,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss
+)]
+mod win_manifest;
+#[cfg(all(test, not(windows)))]
+#[path = "win/resample.rs"]
+#[allow(
+    dead_code,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss
+)]
+mod win_resample;
+
+use utilities::Toggle;
+
+const SCREENSHOT_SHORTCUT: &str = "CommandOrControl+Shift+4";
+const WINDOW_SHORTCUT: &str = "CommandOrControl+Shift+5";
+
+/// One-press capture and clipboard tools, each with its own hotkey.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Tool {
+    Text,
+    Agent,
+    Record,
+    Colour,
+    Style,
+    Plain,
+}
+
+impl Tool {
+    const ALL: [Tool; 6] = [
+        Tool::Text,
+        Tool::Agent,
+        Tool::Record,
+        Tool::Colour,
+        Tool::Style,
+        Tool::Plain,
+    ];
+
+    // Electrobun follows Electron's accelerator names, where ⌥ is `Alt`.
+    fn accelerator(self) -> &'static str {
+        match self {
+            Tool::Text => "CommandOrControl+Shift+2",
+            Tool::Agent => "CommandOrControl+Alt+Shift+4",
+            Tool::Record => "CommandOrControl+Alt+Shift+5",
+            Tool::Colour => "CommandOrControl+Alt+Shift+C",
+            Tool::Style => "CommandOrControl+Alt+Shift+F",
+            Tool::Plain => "CommandOrControl+Alt+Shift+V",
+        }
+    }
+
+    /// Page ids and the helper's `<id>-shortcut` events.
+    fn id(self) -> &'static str {
+        match self {
+            Tool::Text => "text",
+            Tool::Agent => "agent",
+            Tool::Record => "record",
+            Tool::Colour => "colour",
+            Tool::Style => "style",
+            Tool::Plain => "plain",
+        }
+    }
+
+    fn from_id(id: &str) -> Option<Tool> {
+        Tool::ALL.into_iter().find(|tool| tool.id() == id)
+    }
+
+    fn from_accelerator(accelerator: &str) -> Option<Tool> {
+        Tool::ALL
+            .into_iter()
+            .find(|tool| tool.accelerator() == accelerator)
+    }
+
+    // The style kit reads browser pages through Apple Events, so it's macOS-only.
+    fn available(self) -> bool {
+        cfg!(not(windows)) || self != Tool::Style
+    }
+
+    fn from_helper_event(kind: &str) -> Option<Tool> {
+        Tool::from_id(kind.strip_suffix("-shortcut")?)
+    }
+
+    fn index(self) -> usize {
+        Tool::ALL.iter().position(|tool| *tool == self).unwrap_or(0)
+    }
+}
+
+// The swallowing tap, the global shortcut and the page can each see one press; it runs once.
+const TOOL_DEBOUNCE_MS: u64 = 400;
+static TOOL_LAST_MS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 
 struct AppState {
     core: &'static Core,
     bundle_paths: electrobun::BundlePaths,
+    data_dir: PathBuf,
+    home_dir: PathBuf,
 }
 
+// Room for the dock and the Clean list without squeezing.
+// macOS routes ⌘V/⌘C/⌘X/⌘A/⌘Z to text fields only through Edit menu items; without them paste does nothing.
+// This JSON goes straight to the native menu builder, which skips the TypeScript API's defaults:
+// an item without `"enabled": true` is disabled, one without a label is blank, and only "divider" separates.
+#[cfg_attr(windows, allow(dead_code))]
+const APP_MENU: &str = r#"[
+  {"label": "Bitties", "enabled": true, "submenu": [
+    {"label": "Hide Bitties", "role": "hide", "accelerator": "CommandOrControl+H", "enabled": true},
+    {"label": "Hide Others", "role": "hideOthers", "accelerator": "CommandOrControl+Alt+H", "enabled": true},
+    {"label": "Show All", "role": "showAll", "enabled": true},
+    {"type": "divider"},
+    {"label": "Quit Bitties", "role": "quit", "accelerator": "CommandOrControl+Q", "enabled": true}
+  ]},
+  {"label": "Edit", "enabled": true, "submenu": [
+    {"label": "Undo", "role": "undo", "enabled": true},
+    {"label": "Redo", "role": "redo", "enabled": true},
+    {"type": "divider"},
+    {"label": "Cut", "role": "cut", "enabled": true},
+    {"label": "Copy", "role": "copy", "enabled": true},
+    {"label": "Paste", "role": "paste", "enabled": true},
+    {"label": "Select All", "role": "selectAll", "enabled": true}
+  ]}
+]"#;
+const WINDOW_WIDTH: f64 = 440.0;
+const WINDOW_HEIGHT: f64 = 640.0;
+
 static APP_STATE: OnceLock<AppState> = OnceLock::new();
+static MAIN_WEBVIEW_ID: OnceLock<u32> = OnceLock::new();
+static MAIN_WINDOW_ID: OnceLock<u32> = OnceLock::new();
+#[cfg(windows)]
+static TRAY_ID: OnceLock<u32> = OnceLock::new();
+static SCREENSHOT_RUNNING: AtomicBool = AtomicBool::new(false);
+static STYLE_RUNNING: AtomicBool = AtomicBool::new(false);
+// Latest page style kit and tidy-up problem, replayed when the page (re)loads.
+static LAST_STYLE_JS: Mutex<Option<String>> = Mutex::new(None);
+static LAST_TIDY_JS: Mutex<Option<String>> = Mutex::new(None);
+// Latest dictation status, replayed when the page (re)loads after the helper reported it.
+static LAST_DICTATION_JS: Mutex<Option<String>> = Mutex::new(None);
+static PREFS: Mutex<prefs::Prefs> = Mutex::new(prefs::Prefs {
+    tidy_dictation: false,
+    clean_links: false,
+    gif_clips: false,
+});
 
 fn main() {
     if let Err(err) = run() {
@@ -21,14 +183,19 @@ fn run() -> Result<(), String> {
     let core: &'static Core = Box::leak(Box::new(Core::load()?));
     let bundle_paths = electrobun::resolve_bundle_paths()?;
     let app_info = electrobun::resolve_app_info_from_bundle(&bundle_paths)?;
+    let paths = electrobun::Paths::resolve(&app_info)?;
 
     APP_STATE
-        .set(AppState { core, bundle_paths })
+        .set(AppState {
+            core,
+            bundle_paths,
+            data_dir: PathBuf::from(paths.user_data),
+            home_dir: PathBuf::from(paths.home),
+        })
         .map_err(|_| "failed to initialize app state".to_string())?;
 
     // UI is created off the main thread, which is owned by the native event loop below.
     thread::spawn(create_ui);
-    println!("Hello Electrobun app started!");
     core.run_main_thread(&app_info)
 }
 
@@ -48,9 +215,21 @@ fn create_ui() {
     }
 
     let mut window_options =
-        WindowOptions::new("Hello Electrobun!", Rect::new(200.0, 200.0, 800.0, 800.0));
+        WindowOptions::new("Bitties", Rect::new(0.0, 0.0, WINDOW_WIDTH, WINDOW_HEIGHT));
+    window_options.centered = true;
+    // Transparent titlebar: the page's background runs under the traffic lights.
+    // Windows keeps its own title bar, with its own minimise and close buttons.
+    #[cfg(not(windows))]
+    {
+        window_options.title_bar_style = "hiddenInset";
+        window_options.style.full_size_content_view = true;
+    }
     window_options.callbacks = WindowCallbacks {
         close: Some(main_window_closed),
+        // The close button hides the window and the app keeps running: the Dock icon brings it
+        // back on macOS, the tray icon's Open on Windows.
+        #[cfg(any(target_os = "macos", windows))]
+        should_close: Some(hide_instead_of_closing),
         ..WindowCallbacks::default()
     };
 
@@ -62,6 +241,8 @@ fn create_ui() {
             return;
         }
     };
+
+    let _ = MAIN_WINDOW_ID.set(window_id);
 
     let secret_key = match webview_secret_key() {
         Ok(key) => key,
@@ -75,20 +256,600 @@ fn create_ui() {
     let mut webview_options = WebviewOptions::new(
         window_id,
         "views://mainview/index.html",
-        Rect::new(0.0, 0.0, 800.0, 800.0),
+        Rect::new(0.0, 0.0, WINDOW_WIDTH, WINDOW_HEIGHT),
     );
     webview_options.secret_key = &secret_key;
+    // Unsandboxed so the full preload runs; it handles dragging the window by its top strip.
+    webview_options.sandbox = false;
     webview_options.callbacks = WebviewCallbacks {
-        decide_navigation: Some(electrobun::allow_all_navigation),
+        decide_navigation: Some(allow_app_navigation),
         event: Some(electrobun::noop_webview_event),
-        event_bridge: Some(electrobun::noop_webview_post_message),
+        event_bridge: Some(webview_event_bridge),
         ..WebviewCallbacks::default()
     };
 
-    if let Err(err) = state.core.create_webview(webview_options) {
-        eprintln!("[bitties] failed to create webview: {err}");
-        let _ = state.core.close_window(window_id);
+    match state.core.create_webview(webview_options) {
+        Ok(webview_id) => {
+            let _ = MAIN_WEBVIEW_ID.set(webview_id);
+        }
+        Err(err) => {
+            eprintln!("[bitties] failed to create webview: {err}");
+            let _ = state.core.close_window(window_id);
+            return;
+        }
     }
+
+    // WebView2 handles Ctrl+C/V itself; only macOS needs Edit menu items for them.
+    #[cfg(not(windows))]
+    if let Err(err) = state.core.set_application_menu_json(APP_MENU, None) {
+        eprintln!("[bitties] failed to set the app menu: {err}");
+    }
+    // Quit (Cmd+Q, the Dock's Quit) is now the way out, so it must clean up like closing did.
+    if let Err(err) = state.core.set_quit_requested_handler(Some(quit_requested)) {
+        eprintln!("[bitties] failed to set the quit handler: {err}");
+    }
+    #[cfg(target_os = "macos")]
+    if let Err(err) = state.core.set_app_reopen_handler(Some(dock_icon_clicked)) {
+        eprintln!("[bitties] failed to set the Dock reopen handler: {err}");
+    }
+    #[cfg(windows)]
+    match win::tray::create(&state.data_dir, tray_clicked) {
+        Ok(tray_id) => {
+            let _ = TRAY_ID.set(tray_id);
+        }
+        Err(err) => eprintln!("[bitties] {err}"),
+    }
+    *lock_prefs() = prefs::Prefs::load(&prefs::Prefs::path(&state.data_dir));
+    register_screenshot_shortcut(state.core);
+    clean::app::start(
+        &state.data_dir,
+        Some(&state.home_dir),
+        Box::new(on_clean_event),
+    );
+    if let Err(err) = dictation::start(&state.data_dir, on_dictation_event) {
+        eprintln!("[bitties] {err}");
+        on_dictation_event(&dictation::Event {
+            kind: "error".to_string(),
+            text: err,
+            pasted: false,
+        });
+    } else {
+        send_prefs_to_helper();
+    }
+}
+
+fn lock_prefs() -> std::sync::MutexGuard<'static, prefs::Prefs> {
+    PREFS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn send_prefs_to_helper() {
+    let commands = lock_prefs().helper_commands();
+    for command in commands {
+        dictation::send(&command);
+    }
+}
+
+fn send_prefs() {
+    let json = lock_prefs().to_page_json();
+    eval_in_ui(&format!("window.bitties?.onPrefs({json});"));
+}
+
+// Saves the switch, tells the helper, and echoes the saved state back to the page.
+fn set_pref(name: &str, on: bool) {
+    let Some(state) = APP_STATE.get() else {
+        return;
+    };
+    let saved = {
+        let mut prefs = lock_prefs();
+        if !prefs.set(name, on) {
+            return;
+        }
+        prefs.save(&prefs::Prefs::path(&state.data_dir))
+    };
+    if let Err(err) = saved {
+        eprintln!("[bitties] could not save prefs: {err}");
+    }
+    dictation::send(&format!("pref {name} {}", if on { "on" } else { "off" }));
+    send_prefs();
+}
+
+fn on_dictation_event(event: &dictation::Event) {
+    if let Some(tool) = Tool::from_helper_event(&event.kind) {
+        run_tool(tool);
+        return;
+    }
+    if event.kind == "tidy-unavailable" {
+        let js = format!(
+            "window.bitties?.onTidyUnavailable({});",
+            electrobun::json_string_literal(&event.text)
+        );
+        eval_in_ui(&js);
+        *LAST_TIDY_JS.lock().unwrap_or_else(PoisonError::into_inner) = Some(js);
+        return;
+    }
+    if matches!(event.kind.as_str(), "plain-pasted" | "plain-error") {
+        eval_in_ui(&clipboard_js(&event.kind, &event.text));
+        return;
+    }
+    if event.kind == "link-copied" {
+        clean_copied_link(&event.text);
+        return;
+    }
+    if let Some(status) = capture_status(&event.kind) {
+        notify_ui(status, &event.text);
+        return;
+    }
+    if event.kind == "screenshot-shortcut" {
+        start_screenshot(screenshot::Mode::Area);
+        return;
+    }
+    if event.kind == "window-shortcut" {
+        start_screenshot(screenshot::Mode::Window);
+        return;
+    }
+    if event.kind == "keys" {
+        eval_in_ui(&held_keys_js(&event.text));
+        return;
+    }
+    let js = dictation_js(event);
+    eval_in_ui(&js);
+    *LAST_DICTATION_JS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(js);
+}
+
+// The helper only replaces the link if nothing else was copied since (same changeCount).
+fn clean_copied_link(text: &str) {
+    let Some((change_count, url)) = links::parse_copied(text) else {
+        return;
+    };
+    if let Some(cleaned) = links::clean(url) {
+        dictation::send(&format!("set-link {change_count} {cleaned}"));
+        eval_in_ui(&clipboard_js("link-cleaned", &cleaned));
+    }
+}
+
+// Clipboard tools report to the Utilities tab: `window.bitties.onClipboard(kind, text)`.
+fn clipboard_js(kind: &str, text: &str) -> String {
+    format!(
+        "window.bitties?.onClipboard({}, {});",
+        electrobun::json_string_literal(kind),
+        electrobun::json_string_literal(text)
+    )
+}
+
+// Helper events from the capture tools, as `onScreenshot` statuses for the Capture tab.
+fn capture_status(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "text-copied" => "text-copied",
+        "text-empty" => "text-empty",
+        "colour-copied" => "colour-copied",
+        "record-selecting" => "record-selecting",
+        "record-cancelled" => "cancelled",
+        "recording" => "recording",
+        "clip-done" => "clip-done",
+        "capture-error" => "error",
+        _ => return None,
+    })
+}
+
+fn on_clean_event(event: clean::app::Event) {
+    match event {
+        clean::app::Event::Notify(body) => {
+            let Some(state) = APP_STATE.get() else {
+                return;
+            };
+            let options = electrobun::NotificationOptions {
+                title: "Bitties",
+                body: &body,
+                subtitle: "",
+                silent: false,
+            };
+            if let Err(err) = state.core.show_notification(options) {
+                eprintln!("[bitties] failed to show notification: {err}");
+            }
+        }
+        clean::app::Event::Deep(status) => {
+            eval_in_ui(&format!("window.bitties?.onCleanProgress({status});"));
+        }
+    }
+}
+
+// Replies to a numbered page request: `window.bitties.<handler>(req, ok, value)`.
+fn reply_js(handler: &str, req: u64, result: &Result<serde_json::Value, String>) -> String {
+    let (ok, value) = match result {
+        Ok(value) => (true, value.clone()),
+        Err(err) => (false, serde_json::Value::String(err.clone())),
+    };
+    format!("window.bitties?.{handler}({req}, {ok}, {value});")
+}
+
+fn dictation_js(event: &dictation::Event) -> String {
+    format!(
+        "window.bitties?.onDictation({}, {}, {});",
+        electrobun::json_string_literal(&event.kind),
+        electrobun::json_string_literal(&event.text),
+        event.pasted
+    )
+}
+
+// Which of ⇧ ⌘ 4 fn are held right now, space separated, so the page can press its keycaps.
+fn held_keys_js(keys: &str) -> String {
+    format!(
+        "window.bitties?.onKeysHeld({});",
+        electrobun::json_string_literal(keys)
+    )
+}
+
+fn replay_dictation_status() {
+    let last = LAST_DICTATION_JS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    if let Some(js) = last {
+        eval_in_ui(&js);
+    }
+}
+
+fn register_screenshot_shortcut(core: &Core) {
+    if let Err(err) = core.set_global_shortcut_callback(Some(global_shortcut_pressed)) {
+        eprintln!("[bitties] failed to set global shortcut callback: {err}");
+        return;
+    }
+    let tools = Tool::ALL
+        .into_iter()
+        .filter(|tool| tool.available())
+        .map(Tool::accelerator);
+    for shortcut in [SCREENSHOT_SHORTCUT, WINDOW_SHORTCUT]
+        .into_iter()
+        .chain(tools)
+    {
+        match core.register_global_shortcut(shortcut) {
+            Ok(true) => {}
+            Ok(false) => eprintln!("[bitties] could not register {shortcut}"),
+            Err(err) => eprintln!("[bitties] failed to register {shortcut}: {err}"),
+        }
+    }
+}
+
+extern "C" fn global_shortcut_pressed(accelerator: *const c_char) {
+    match electrobun::c_string_to_string(accelerator).as_str() {
+        SCREENSHOT_SHORTCUT => start_screenshot(screenshot::Mode::Area),
+        WINDOW_SHORTCUT => start_screenshot(screenshot::Mode::Window),
+        other => {
+            if let Some(tool) = Tool::from_accelerator(other) {
+                run_tool(tool);
+            }
+        }
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
+// True the first time in a debounce window; later copies of the same press are dropped.
+fn first_press(tool: Tool, now: u64) -> bool {
+    let last = &TOOL_LAST_MS[tool.index()];
+    let previous = last.load(Ordering::Acquire);
+    if now.saturating_sub(previous) < TOOL_DEBOUNCE_MS {
+        return false;
+    }
+    last.compare_exchange(previous, now, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+}
+
+fn run_tool(tool: Tool) {
+    if !tool.available() || !first_press(tool, now_ms()) {
+        return;
+    }
+    match tool {
+        Tool::Text => start_screenshot(screenshot::Mode::Text),
+        Tool::Agent => start_screenshot(screenshot::Mode::Agent),
+        Tool::Record => dictation::send("record-toggle"),
+        Tool::Colour => dictation::send("pick-colour"),
+        Tool::Style => start_style_kit(),
+        Tool::Plain => dictation::send("paste-plain"),
+    }
+}
+
+// The webview is unsandboxed, so it may only ever show the app's own bundled pages.
+extern "C" fn allow_app_navigation(_webview_id: u32, url: *const c_char) -> u32 {
+    u32::from(is_app_url(&electrobun::c_string_to_string(url)))
+}
+
+fn is_app_url(url: &str) -> bool {
+    url.starts_with("views://")
+}
+
+#[derive(Debug, PartialEq, serde::Deserialize)]
+struct HostMessage {
+    action: String,
+    id: Option<String>,
+    on: Option<bool>,
+    // Screenshot: "window" picks a window; anything else drags an area.
+    mode: Option<String>,
+    // Clean and Keys requests: operation, request number for the reply, and its arguments.
+    op: Option<String>,
+    req: Option<u64>,
+    #[serde(default)]
+    args: serde_json::Value,
+}
+
+// Receives `window.__electrobunSendToHost(...)` calls from the webview.
+extern "C" fn webview_event_bridge(_webview_id: u32, message: *const c_char) {
+    let Some(message) = parse_host_message(&electrobun::c_string_to_string(message)) else {
+        return;
+    };
+    match message.action.as_str() {
+        "screenshot" => start_screenshot(screenshot_mode(message.mode.as_deref())),
+        "dictation-status" => replay_dictation_status(),
+        "tool" => {
+            if let Some(tool) = message.id.as_deref().and_then(Tool::from_id) {
+                run_tool(tool);
+            }
+        }
+        "prefs-get" => {
+            send_prefs();
+            replay_capture_state();
+        }
+        "copy-swatch" => {
+            if let Some(hex) = message.id.as_deref() {
+                copy_swatch(hex);
+            }
+        }
+        "pref-set" => {
+            if let (Some(name), Some(on)) = (message.id.as_deref(), message.on) {
+                set_pref(name, on);
+            }
+        }
+        "utilities-refresh" => {
+            thread::spawn(send_utility_states);
+        }
+        "utility-set" => {
+            let toggle = message.id.as_deref().and_then(Toggle::from_id);
+            if let (Some(toggle), Some(on)) = (toggle, message.on) {
+                thread::spawn(move || {
+                    if let Err(err) = utilities::set(toggle, on) {
+                        send_utility_error(toggle.id(), &err);
+                    }
+                    send_utility_states();
+                });
+            }
+        }
+        "clean" => {
+            if let (Some(op), Some(req)) = (message.op, message.req) {
+                thread::spawn(move || {
+                    let result = clean::app::handle(&op, &message.args);
+                    eval_in_ui(&reply_js("onClean", req, &result));
+                });
+            }
+        }
+        "keys" => {
+            if let (Some(op), Some(req)) = (message.op, message.req) {
+                thread::spawn(move || {
+                    let result = keys::handle(&op, &message.args);
+                    eval_in_ui(&reply_js("onKeys", req, &result));
+                });
+            }
+        }
+        "sleep-display" => {
+            thread::spawn(|| {
+                if let Err(err) = utilities::sleep_display() {
+                    send_utility_error("sleep-display", &err);
+                }
+            });
+        }
+        _ => {}
+    }
+}
+
+/// Reads a `host-message` event-bridge payload: `{ action, id?, on?, op?, req?, args? }`.
+fn parse_host_message(raw: &str) -> Option<HostMessage> {
+    if electrobun::json_string_field(raw, "eventName")? != "host-message" {
+        return None;
+    }
+    let detail = electrobun::json_string_field(raw, "detail")?;
+    serde_json::from_str(&detail).ok()
+}
+
+fn send_utility_states() {
+    let states: Vec<_> = Toggle::ALL
+        .into_iter()
+        .map(|toggle| {
+            let state = utilities::is_on(toggle).map_err(|err| {
+                eprintln!("[bitties] could not read {}: {err}", toggle.id());
+            });
+            (toggle.id(), state.ok())
+        })
+        .collect();
+    eval_in_ui(&utility_states_js(&states));
+}
+
+fn send_utility_error(id: &str, err: &str) {
+    eprintln!("[bitties] {id} failed: {err}");
+    eval_in_ui(&format!(
+        "window.bitties?.onUtilityError({}, {});",
+        electrobun::json_string_literal(id),
+        electrobun::json_string_literal(err)
+    ));
+}
+
+fn utility_states_js(states: &[(&str, Option<bool>)]) -> String {
+    let fields: Vec<String> = states
+        .iter()
+        .map(|(id, state)| {
+            let value = state.map_or("null", |on| if on { "true" } else { "false" });
+            format!("{}:{value}", electrobun::json_string_literal(id))
+        })
+        .collect();
+    format!("window.bitties?.onUtilities({{{}}});", fields.join(","))
+}
+
+fn screenshot_mode(mode: Option<&str>) -> screenshot::Mode {
+    if mode == Some("window") {
+        screenshot::Mode::Window
+    } else {
+        screenshot::Mode::Area
+    }
+}
+
+fn start_screenshot(mode: screenshot::Mode) {
+    // One press can arrive from several listeners (helper, global shortcut, page); run it once.
+    if SCREENSHOT_RUNNING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    notify_ui("started", "");
+    thread::spawn(move || {
+        let result = screenshot::capture_to_clipboard(mode, || {
+            // The helper watches the drag or click from here on, so it can scoop the shot into the cursor.
+            dictation::send("capture-start");
+            dictation::send("sound open");
+            dictation::send("nudge-cursor");
+        });
+        SCREENSHOT_RUNNING.store(false, Ordering::Release);
+        match result {
+            Ok(screenshot::Outcome::Saved(path)) => {
+                let path = path.display().to_string();
+                if mode == screenshot::Mode::Agent {
+                    // The helper puts image and path on the clipboard, then shows the pill.
+                    dictation::send(&format!("copy-shot-path {path}"));
+                    notify_ui("agent-copied", &path);
+                } else {
+                    dictation::send(&format!("ocr {path}"));
+                    notify_ui("reading", "");
+                }
+            }
+            Ok(screenshot::Outcome::Copied) => {
+                // The helper owns the overlays by the cursor; it shows the "copied" pill.
+                dictation::send("show-copied");
+                notify_ui("copied", "");
+            }
+            Ok(screenshot::Outcome::Cancelled) => {
+                dictation::send("sound soft");
+                notify_ui("cancelled", "");
+            }
+            Err(err) => {
+                eprintln!("[bitties] screenshot failed: {err}");
+                notify_ui("error", &err);
+            }
+        }
+    });
+}
+
+fn start_style_kit() {
+    if STYLE_RUNNING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    notify_ui("style-reading", "");
+    thread::spawn(|| {
+        let result = webstyle::read_front_page().and_then(|kit| {
+            copy_text(&kit.css)?;
+            Ok(kit)
+        });
+        STYLE_RUNNING.store(false, Ordering::Release);
+        match result {
+            Ok(kit) => {
+                dictation::send("show-copied");
+                let json = serde_json::to_value(&kit).unwrap_or_default();
+                let js = format!("window.bitties?.onStyleKit({json});");
+                eval_in_ui(&js);
+                *LAST_STYLE_JS.lock().unwrap_or_else(PoisonError::into_inner) = Some(js);
+                notify_ui("style-copied", &kit.host);
+            }
+            Err(err) => {
+                dictation::send("sound soft");
+                notify_ui("error", &err);
+            }
+        }
+    });
+}
+
+// Plain text to the clipboard; pbcopy reads stdin in the locale's encoding, so UTF-8 is set.
+#[cfg(target_os = "macos")]
+fn copy_text(text: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new("/usr/bin/pbcopy")
+        .env("LANG", "en_US.UTF-8")
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|err| format!("Could not copy: {err}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(text.as_bytes())
+            .map_err(|err| format!("Could not copy: {err}"))?;
+    }
+    let status = child
+        .wait()
+        .map_err(|err| format!("Could not copy: {err}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("Could not copy to the clipboard.".to_string())
+    }
+}
+
+#[cfg(windows)]
+fn copy_text(text: &str) -> Result<(), String> {
+    win::clipboard::set_text(text)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn copy_text(_text: &str) -> Result<(), String> {
+    Err("Copying is only supported on macOS and Windows for now.".to_string())
+}
+
+// Swatches in the Capture tab copy their hex; only `#RRGGBB` is accepted from the page.
+fn copy_swatch(hex: &str) {
+    let valid =
+        hex.len() == 7 && hex.starts_with('#') && hex[1..].chars().all(|c| c.is_ascii_hexdigit());
+    if !valid {
+        return;
+    }
+    let hex = hex.to_string();
+    thread::spawn(move || match copy_text(&hex) {
+        Ok(()) => notify_ui("colour-copied", &hex),
+        Err(err) => notify_ui("error", &err),
+    });
+}
+
+fn replay_capture_state() {
+    for slot in [&LAST_STYLE_JS, &LAST_TIDY_JS] {
+        let js = slot.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if let Some(js) = js {
+            eval_in_ui(&js);
+        }
+    }
+}
+
+fn notify_ui(status: &str, message: &str) {
+    eval_in_ui(&screenshot_status_js(status, message));
+}
+
+fn eval_in_ui(js: &str) {
+    let (Some(state), Some(&webview_id)) = (APP_STATE.get(), MAIN_WEBVIEW_ID.get()) else {
+        return;
+    };
+    if let Err(err) = state
+        .core
+        .evaluate_javascript_with_no_completion(webview_id, js)
+    {
+        eprintln!("[bitties] failed to update UI: {err}");
+    }
+}
+
+fn screenshot_status_js(status: &str, message: &str) -> String {
+    format!(
+        "window.bitties?.onScreenshot({}, {});",
+        electrobun::json_string_literal(status),
+        electrobun::json_string_literal(message)
+    )
 }
 
 // Fresh 32-byte key per webview, encoded like Electrobun's TS SDK (`Uint8Array.toString()`).
@@ -102,15 +863,192 @@ fn webview_secret_key() -> Result<String, getrandom::Error> {
         .join(","))
 }
 
+#[cfg(any(target_os = "macos", windows))]
+extern "C" fn hide_instead_of_closing(window_id: u32) {
+    let Some(state) = APP_STATE.get() else {
+        return;
+    };
+    // Without the tray's Quit there would be no way out on Windows, so really close.
+    #[cfg(windows)]
+    if TRAY_ID.get().is_none() {
+        let _ = state.core.close_window(window_id);
+        return;
+    }
+    if let Err(err) = state.core.hide_window(window_id) {
+        eprintln!("[bitties] failed to hide the window: {err}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+extern "C" fn dock_icon_clicked() {
+    thread::spawn(show_main_window);
+}
+
+// Runs inside the tray window's message handler, so the work goes to its own thread.
+#[cfg(windows)]
+extern "C" fn tray_clicked(_tray_id: u32, action: *const c_char) {
+    if action.is_null() {
+        return;
+    }
+    // SAFETY: Electrobun passes a NUL-terminated action string that lives for this call.
+    #[allow(unsafe_code)]
+    let action = unsafe { std::ffi::CStr::from_ptr(action) }
+        .to_string_lossy()
+        .into_owned();
+    thread::spawn(move || match action.as_str() {
+        win::tray::OPEN => show_main_window(),
+        win::tray::QUIT => shut_down(),
+        _ => {}
+    });
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn show_main_window() {
+    if let (Some(state), Some(&window_id)) = (APP_STATE.get(), MAIN_WINDOW_ID.get()) {
+        let _ = state.core.restore_window(window_id);
+        let _ = state.core.show_window(window_id, true);
+        let _ = state.core.activate_window(window_id);
+    }
+}
+
 extern "C" fn main_window_closed(_window_id: u32) {
+    shut_down();
+}
+
+extern "C" fn quit_requested() {
+    shut_down();
+}
+
+fn shut_down() {
     if let Some(state) = APP_STATE.get() {
+        #[cfg(windows)]
+        if let Some(&tray_id) = TRAY_ID.get() {
+            let _ = state.core.remove_tray(tray_id);
+        }
+        let _ = state.core.unregister_all_global_shortcuts();
+        utilities::stop_keep_awake();
+        dictation::stop();
         let _ = state.core.stop_event_loop();
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::webview_secret_key;
+    #[test]
+    fn app_menu_has_the_edit_roles_text_fields_need() {
+        let menu: serde_json::Value = serde_json::from_str(APP_MENU).unwrap();
+        let edit = menu
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["label"] == "Edit")
+            .unwrap();
+        let roles: Vec<&str> = edit["submenu"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["role"].as_str())
+            .collect();
+        for role in ["cut", "copy", "paste", "selectAll", "undo"] {
+            assert!(roles.contains(&role), "missing {role}");
+        }
+    }
+
+    // Closing the window only hides it, so ⌘Q is the way to quit; the native builder adds no
+    // shortcut for the quit role by itself.
+    #[test]
+    fn app_menu_quits_with_command_q() {
+        let menu: serde_json::Value = serde_json::from_str(APP_MENU).unwrap();
+        let quit = menu[0]["submenu"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["role"] == "quit")
+            .unwrap();
+        assert_eq!(quit["accelerator"], "CommandOrControl+Q");
+    }
+
+    // The native builder disables items without `"enabled": true`, which silently kills ⌘C/⌘V/⌘A.
+    #[test]
+    fn app_menu_items_are_enabled_labelled_and_use_native_dividers() {
+        fn check(items: &[serde_json::Value]) {
+            for item in items {
+                if item.get("type").is_some() {
+                    assert_eq!(item["type"], "divider", "{item}");
+                    continue;
+                }
+                assert_eq!(item["enabled"], true, "{item}");
+                assert!(
+                    item["label"].as_str().is_some_and(|l| !l.is_empty()),
+                    "{item}"
+                );
+                if let Some(sub) = item["submenu"].as_array() {
+                    check(sub);
+                }
+            }
+        }
+        let menu: serde_json::Value = serde_json::from_str(APP_MENU).unwrap();
+        check(menu.as_array().unwrap());
+    }
+
+    #[test]
+    fn only_the_style_kit_is_platform_specific() {
+        for tool in Tool::ALL {
+            assert_eq!(
+                tool.available(),
+                cfg!(not(windows)) || tool != Tool::Style,
+                "{tool:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_tool_has_a_distinct_hotkey_and_id() {
+        for tool in Tool::ALL {
+            assert_eq!(Tool::from_accelerator(tool.accelerator()), Some(tool));
+            assert_eq!(Tool::from_id(tool.id()), Some(tool));
+            assert_eq!(
+                Tool::from_helper_event(&format!("{}-shortcut", tool.id())),
+                Some(tool)
+            );
+        }
+        assert_eq!(Tool::from_helper_event("screenshot-shortcut"), None);
+        assert_eq!(Tool::from_helper_event("text-copied"), None);
+        assert_eq!(Tool::from_accelerator(super::SCREENSHOT_SHORTCUT), None);
+    }
+
+    #[test]
+    fn capture_events_go_to_the_capture_tab() {
+        assert_eq!(super::capture_status("text-copied"), Some("text-copied"));
+        assert_eq!(super::capture_status("capture-error"), Some("error"));
+        assert_eq!(
+            super::capture_status("record-selecting"),
+            Some("record-selecting")
+        );
+        assert_eq!(super::capture_status("record-cancelled"), Some("cancelled"));
+        assert_eq!(super::capture_status("done"), None, "dictation stays put");
+    }
+
+    #[test]
+    fn one_press_seen_twice_runs_once() {
+        let start = 1_000_000;
+        assert!(first_press(Tool::Colour, start));
+        assert!(!first_press(Tool::Colour, start + 50));
+        assert!(
+            first_press(Tool::Plain, start + 50),
+            "tools are independent"
+        );
+        assert!(first_press(
+            Tool::Colour,
+            start + super::TOOL_DEBOUNCE_MS + 1
+        ));
+    }
+
+    use super::{
+        APP_MENU, HostMessage, Tool, dictation, dictation_js, first_press, held_keys_js,
+        is_app_url, parse_host_message, reply_js, screenshot, screenshot_mode,
+        screenshot_status_js, utility_states_js, webview_secret_key,
+    };
 
     #[test]
     fn secret_key_is_32_random_bytes() {
@@ -118,5 +1056,162 @@ mod tests {
         let bytes: Vec<u8> = key.split(',').map(|b| b.parse().expect("byte")).collect();
         assert_eq!(bytes.len(), 32);
         assert_ne!(key, webview_secret_key().expect("os randomness"));
+    }
+
+    #[test]
+    fn reads_action_from_host_message() {
+        // Shape produced by Electrobun's preload for `__electrobunSendToHost({ action })`.
+        let raw = r#"{"id":"webviewEvent","type":"message","payload":{"id":1,"eventName":"host-message","detail":"{\"action\":\"screenshot\"}"}}"#;
+        assert_eq!(
+            parse_host_message(raw),
+            Some(HostMessage {
+                action: "screenshot".to_string(),
+                id: None,
+                on: None,
+                mode: None,
+                op: None,
+                req: None,
+                args: serde_json::Value::Null,
+            })
+        );
+    }
+
+    #[test]
+    fn screenshot_mode_defaults_to_area() {
+        assert_eq!(screenshot_mode(Some("window")), screenshot::Mode::Window);
+        assert_eq!(screenshot_mode(Some("area")), screenshot::Mode::Area);
+        assert_eq!(screenshot_mode(None), screenshot::Mode::Area);
+    }
+
+    #[test]
+    fn reads_toggle_fields_from_host_message() {
+        let raw = r#"{"id":"webviewEvent","type":"message","payload":{"id":1,"eventName":"host-message","detail":"{\"action\":\"utility-set\",\"id\":\"dark-mode\",\"on\":false}"}}"#;
+        assert_eq!(
+            parse_host_message(raw),
+            Some(HostMessage {
+                action: "utility-set".to_string(),
+                id: Some("dark-mode".to_string()),
+                on: Some(false),
+                mode: None,
+                op: None,
+                req: None,
+                args: serde_json::Value::Null,
+            })
+        );
+    }
+
+    #[test]
+    fn reads_pref_switch_from_host_message() {
+        let raw = r#"{"id":"webviewEvent","type":"message","payload":{"id":1,"eventName":"host-message","detail":"{\"action\":\"pref-set\",\"id\":\"clean-links\",\"on\":true}"}}"#;
+        let message = parse_host_message(raw).expect("pref request");
+        assert_eq!(message.action, "pref-set");
+        assert_eq!(message.id.as_deref(), Some("clean-links"));
+        assert_eq!(message.on, Some(true));
+    }
+
+    #[test]
+    fn reads_clean_request_from_host_message() {
+        let raw = r#"{"id":"webviewEvent","type":"message","payload":{"id":1,"eventName":"host-message","detail":"{\"action\":\"clean\",\"op\":\"close\",\"req\":7,\"args\":{\"id\":\"p3-0\",\"force\":false}}"}}"#;
+        let message = parse_host_message(raw).expect("clean request");
+        assert_eq!(message.action, "clean");
+        assert_eq!(message.op.as_deref(), Some("close"));
+        assert_eq!(message.req, Some(7));
+        assert_eq!(
+            message.args,
+            serde_json::json!({ "id": "p3-0", "force": false })
+        );
+    }
+
+    #[test]
+    fn clean_replies_become_js_calls() {
+        assert_eq!(
+            reply_js(
+                "onClean",
+                3,
+                &Ok(serde_json::json!({ "title": "say \"hi\"" }))
+            ),
+            r#"window.bitties?.onClean(3, true, {"title":"say \"hi\""});"#
+        );
+        assert_eq!(
+            reply_js("onClean", 4, &Err("List changed.".to_string())),
+            r#"window.bitties?.onClean(4, false, "List changed.");"#
+        );
+    }
+
+    #[test]
+    fn keys_replies_become_js_calls() {
+        assert_eq!(
+            reply_js("onKeys", 9, &Ok(serde_json::json!(["GitHub", "OpenAI"]))),
+            r#"window.bitties?.onKeys(9, true, ["GitHub","OpenAI"]);"#
+        );
+        assert_eq!(
+            reply_js("onKeys", 10, &Err("Give the key a name.".to_string())),
+            r#"window.bitties?.onKeys(10, false, "Give the key a name.");"#
+        );
+    }
+
+    #[test]
+    fn reads_keys_request_from_host_message() {
+        let raw = r#"{"id":"webviewEvent","type":"message","payload":{"id":1,"eventName":"host-message","detail":"{\"action\":\"keys\",\"op\":\"update\",\"req\":2,\"args\":{\"name\":\"a\",\"newName\":\"b\"}}"}}"#;
+        let message = parse_host_message(raw).expect("keys request");
+        assert_eq!(message.action, "keys");
+        assert_eq!(message.op.as_deref(), Some("update"));
+        assert_eq!(message.req, Some(2));
+        assert_eq!(
+            message.args,
+            serde_json::json!({ "name": "a", "newName": "b" })
+        );
+    }
+
+    #[test]
+    fn utility_states_become_a_js_object() {
+        assert_eq!(
+            utility_states_js(&[("keep-awake", Some(true)), ("dark-mode", None)]),
+            r#"window.bitties?.onUtilities({"keep-awake":true,"dark-mode":null});"#
+        );
+    }
+
+    #[test]
+    fn ignores_other_webview_events() {
+        let raw = r#"{"id":"webviewEvent","type":"message","payload":{"id":1,"eventName":"dom-ready","detail":"views://mainview/index.html"}}"#;
+        assert_eq!(parse_host_message(raw), None);
+        assert_eq!(parse_host_message("not json"), None);
+    }
+
+    #[test]
+    fn status_js_escapes_messages() {
+        assert_eq!(
+            screenshot_status_js("error", "bad \"path\"\n"),
+            r#"window.bitties?.onScreenshot("error", "bad \"path\"\n");"#
+        );
+    }
+
+    #[test]
+    fn only_bundled_pages_may_load() {
+        assert!(is_app_url("views://mainview/index.html"));
+        assert!(!is_app_url("https://example.com"));
+        assert!(!is_app_url("file:///etc/passwd"));
+        assert!(!is_app_url(""));
+    }
+
+    #[test]
+    fn held_keys_js_passes_the_key_list() {
+        assert_eq!(
+            held_keys_js("shift cmd 4"),
+            r#"window.bitties?.onKeysHeld("shift cmd 4");"#
+        );
+    }
+
+    #[test]
+    fn dictation_js_escapes_text() {
+        let event = dictation::Event {
+            kind: "done".to_string(),
+            text: "say \"hi\"\n</script>".to_string(),
+            pasted: true,
+        };
+        assert_eq!(
+            dictation_js(&event),
+            r#"window.bitties?.onDictation("done", "say \"hi\"\n</script>", true);"#
+        );
     }
 }

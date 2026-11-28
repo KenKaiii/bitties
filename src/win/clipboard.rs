@@ -1,0 +1,423 @@
+//! The Windows clipboard: text, images, files, the link watcher and paste as plain text.
+
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::Instant;
+
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
+use windows::Win32::System::DataExchange::{
+    AddClipboardFormatListener, CloseClipboard, EmptyClipboard, EnumClipboardFormats,
+    GetClipboardData, GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard,
+    RegisterClipboardFormatW, RemoveClipboardFormatListener, SetClipboardData,
+};
+use windows::Win32::System::Memory::{
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+};
+use windows::Win32::System::Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_V};
+use windows::core::PCWSTR;
+
+use super::audio::{self, Sound};
+use super::keyboard;
+use super::{after, emit, emit_text, helper_hwnd, wide};
+
+// Sequence number after Bitties' own latest write; the link watcher leaves those alone.
+static OWN_SEQUENCE: AtomicU32 = AtomicU32::new(0);
+static WATCHING: AtomicBool = AtomicBool::new(false);
+const MAX_LINK: usize = 8192;
+const RESTORE_AFTER_MS: u32 = 500;
+const RELEASE_TIMEOUT_MS: u128 = 1000;
+
+fn format(name: &str) -> u32 {
+    let name = wide(name);
+    // SAFETY: `name` is NUL-terminated and outlives the call.
+    unsafe { RegisterClipboardFormatW(PCWSTR(name.as_ptr())) }
+}
+
+struct Open;
+
+impl Open {
+    // Another app may hold the clipboard for a moment; try for about a tenth of a second.
+    fn new() -> Result<Open, String> {
+        let owner = helper_hwnd();
+        for _ in 0..10 {
+            // SAFETY: opens the clipboard for the helper's window; `Drop` closes it.
+            if unsafe { OpenClipboard(owner) }.is_ok() {
+                return Ok(Open);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        Err("Another app is using the clipboard. Try again.".to_string())
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        // SAFETY: closes the clipboard this value opened.
+        unsafe {
+            let _ = CloseClipboard();
+        }
+    }
+}
+
+fn sequence() -> u32 {
+    // SAFETY: no arguments.
+    unsafe { GetClipboardSequenceNumber() }
+}
+
+fn put(format: u32, bytes: &[u8]) -> Result<(), String> {
+    // SAFETY: a movable global block sized for `bytes`, filled while locked; the clipboard
+    // owns it once SetClipboardData succeeds, and it's freed here if that fails.
+    unsafe {
+        let block =
+            GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1)).map_err(|err| err.to_string())?;
+        let target = GlobalLock(block);
+        if target.is_null() {
+            let _ = GlobalFree(Some(block));
+            return Err("Couldn't copy to the clipboard.".to_string());
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), target.cast::<u8>(), bytes.len());
+        let _ = GlobalUnlock(block);
+        if SetClipboardData(format, Some(HANDLE(block.0))).is_err() {
+            let _ = GlobalFree(Some(block));
+            return Err("Couldn't copy to the clipboard.".to_string());
+        }
+    }
+    Ok(())
+}
+
+/// Replaces the clipboard with these formats in one go.
+pub fn write(items: &[(u32, Vec<u8>)]) -> Result<(), String> {
+    {
+        let _open = Open::new()?;
+        // SAFETY: the clipboard is open (and owned by the helper window) for this call.
+        unsafe { EmptyClipboard() }
+            .map_err(|err| format!("Couldn't copy to the clipboard: {err}"))?;
+        for (format, bytes) in items {
+            put(*format, bytes)?;
+        }
+    }
+    OWN_SEQUENCE.store(sequence(), Ordering::Release);
+    Ok(())
+}
+
+fn utf16_bytes(text: &str) -> Vec<u8> {
+    wide(text)
+        .iter()
+        .flat_map(|unit| unit.to_le_bytes())
+        .collect()
+}
+
+pub fn set_text(text: &str) -> Result<(), String> {
+    write(&[(CF_UNICODETEXT.0.into(), utf16_bytes(text))])
+}
+
+/// Text kept out of Windows' clipboard history, cloud sync and clipboard watchers (Keys).
+pub fn set_secret_text(text: &str) -> Result<(), String> {
+    write(&[
+        (CF_UNICODETEXT.0.into(), utf16_bytes(text)),
+        (
+            format("ExcludeClipboardContentFromMonitorProcessing"),
+            vec![0],
+        ),
+        (
+            format("CanIncludeInClipboardHistory"),
+            0u32.to_le_bytes().to_vec(),
+        ),
+        (
+            format("CanUploadToCloudClipboard"),
+            0u32.to_le_bytes().to_vec(),
+        ),
+    ])
+}
+
+/// A packed bottom-up 32-bit DIB of top-down BGRA pixels.
+pub fn dib(bgra: &[u8], width: i32, height: i32) -> Vec<u8> {
+    let mut out = Vec::with_capacity(40 + bgra.len());
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&width.to_le_bytes());
+    out.extend_from_slice(&height.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&32u16.to_le_bytes());
+    out.extend_from_slice(&[0; 24]);
+    let row = (width * 4) as usize;
+    for line in bgra.chunks_exact(row).rev() {
+        for pixel in line.as_chunks::<4>().0 {
+            out.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
+        }
+    }
+    out
+}
+
+/// PNG of top-down BGRA pixels.
+pub fn png(bgra: &[u8], width: i32, height: i32) -> Result<Vec<u8>, String> {
+    let mut rgba = Vec::with_capacity(bgra.len());
+    for pixel in bgra.as_chunks::<4>().0 {
+        rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
+    }
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, width as u32, height as u32);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder
+        .write_header()
+        .map_err(|err| format!("Couldn't save the screenshot: {err}"))?;
+    writer
+        .write_image_data(&rgba)
+        .map_err(|err| format!("Couldn't save the screenshot: {err}"))?;
+    writer
+        .finish()
+        .map_err(|err| format!("Couldn't save the screenshot: {err}"))?;
+    Ok(out)
+}
+
+/// A file list, as Explorer copies files.
+pub fn drop_files(paths: &[&std::path::Path]) -> Vec<u8> {
+    // DROPFILES: offset of the list, a point, "non-client" and "wide" flags.
+    let mut out = Vec::new();
+    out.extend_from_slice(&20u32.to_le_bytes());
+    out.extend_from_slice(&[0; 12]);
+    out.extend_from_slice(&1u32.to_le_bytes());
+    for path in paths {
+        out.extend(utf16_bytes(&path.display().to_string()));
+    }
+    out.extend_from_slice(&[0, 0]);
+    out
+}
+
+pub fn set_image(bgra: &[u8], width: i32, height: i32) -> Result<(), String> {
+    write(&[
+        (CF_DIB.0.into(), dib(bgra, width, height)),
+        (format("PNG"), png(bgra, width, height)?),
+    ])
+}
+
+/// One clipboard item with the picture and its path: image-aware apps take the picture, terminals the path.
+pub fn set_agent_shot(
+    bgra: &[u8],
+    width: i32,
+    height: i32,
+    png_bytes: Vec<u8>,
+    path: &std::path::Path,
+) -> Result<(), String> {
+    write(&[
+        (CF_DIB.0.into(), dib(bgra, width, height)),
+        (format("PNG"), png_bytes),
+        (
+            CF_UNICODETEXT.0.into(),
+            utf16_bytes(&path.display().to_string()),
+        ),
+        (CF_HDROP.0.into(), drop_files(&[path])),
+    ])
+}
+
+pub fn set_file(path: &std::path::Path) -> Result<(), String> {
+    write(&[(CF_HDROP.0.into(), drop_files(&[path]))])
+}
+
+fn read(format: u32) -> Option<Vec<u8>> {
+    // SAFETY: called with the clipboard open; the handle stays owned by the clipboard and is
+    // only read while locked, never past its GlobalSize.
+    unsafe {
+        let handle = GetClipboardData(format).ok()?;
+        let block = HGLOBAL(handle.0);
+        let size = GlobalSize(block);
+        let data = GlobalLock(block);
+        if data.is_null() {
+            return None;
+        }
+        let bytes = std::slice::from_raw_parts(data.cast::<u8>(), size).to_vec();
+        let _ = GlobalUnlock(block);
+        Some(bytes)
+    }
+}
+
+fn text_from(bytes: &[u8]) -> String {
+    let units: Vec<u16> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
+        .take_while(|&unit| unit != 0)
+        .collect();
+    String::from_utf16_lossy(&units)
+}
+
+pub fn text() -> Option<String> {
+    let _open = Open::new().ok()?;
+    read(CF_UNICODETEXT.0.into()).map(|bytes| text_from(&bytes))
+}
+
+// Formats that aren't plain memory blocks (bitmaps, metafiles, palettes, owner display);
+// Windows makes the bitmap and text variants again from the ones kept.
+fn restorable(format: u32) -> bool {
+    !matches!(format, 2 | 3 | 9 | 14 | 0x80 | 0x82 | 0x83 | 0x8E)
+}
+
+fn snapshot() -> Vec<(u32, Vec<u8>)> {
+    let Ok(_open) = Open::new() else {
+        return Vec::new();
+    };
+    let mut saved = Vec::new();
+    let mut format = 0;
+    loop {
+        // SAFETY: enumerates formats while the clipboard is open.
+        format = unsafe { EnumClipboardFormats(format) };
+        if format == 0 {
+            break;
+        }
+        if restorable(format)
+            && let Some(bytes) = read(format)
+        {
+            saved.push((format, bytes));
+        }
+    }
+    saved
+}
+
+/// Copies password managers and Bitties' Keys mark as private; those are never read.
+fn concealed() -> bool {
+    let has = |name: &str| {
+        // SAFETY: a format query with no pointers.
+        unsafe { IsClipboardFormatAvailable(format(name)) }.is_ok()
+    };
+    if has("ExcludeClipboardContentFromMonitorProcessing") || has("Clipboard Viewer Ignore") {
+        return true;
+    }
+    let Ok(_open) = Open::new() else { return true };
+    read(format("CanIncludeInClipboardHistory"))
+        .is_some_and(|value| value.get(..4) == Some(&[0, 0, 0, 0]))
+}
+
+/// Only an http(s) link on its own, as the Mac's link watcher accepts.
+pub fn link_candidate(text: &str) -> Option<&str> {
+    let link = text.trim();
+    let lower = link
+        .get(..8)
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let web = lower.starts_with("https://") || lower.starts_with("http://");
+    (web && link.len() <= MAX_LINK && !link.chars().any(char::is_whitespace)).then_some(link)
+}
+
+pub fn watch_links(on: bool) {
+    let Some(hwnd) = helper_hwnd() else { return };
+    if WATCHING.swap(on, Ordering::AcqRel) == on {
+        return;
+    }
+    // SAFETY: (un)registers the helper's own window for WM_CLIPBOARDUPDATE.
+    unsafe {
+        let _ = if on {
+            AddClipboardFormatListener(hwnd)
+        } else {
+            RemoveClipboardFormatListener(hwnd)
+        };
+    }
+}
+
+/// `WM_CLIPBOARDUPDATE`: a fresh copy that's a single link goes to Rust's link cleaner.
+pub fn on_update() {
+    if !WATCHING.load(Ordering::Acquire) {
+        return;
+    }
+    let count = sequence();
+    if count == OWN_SEQUENCE.load(Ordering::Acquire) || concealed() {
+        return;
+    }
+    let Some(text) = text() else { return };
+    if let Some(link) = link_candidate(&text) {
+        emit_text("link-copied", &format!("{count} {link}"));
+    }
+}
+
+/// Skipped when something else was copied while Rust was cleaning.
+pub fn replace_link(count: u32, link: &str) {
+    if sequence() == count {
+        let _ = set_text(link);
+    }
+}
+
+/// Sends Ctrl+V once Shift, Alt and Win are let go (they'd turn it into another shortcut).
+pub fn paste_when_released(done: impl FnOnce(bool) + 'static) {
+    wait_then_paste(Instant::now(), Box::new(done));
+}
+
+fn wait_then_paste(start: Instant, done: Box<dyn FnOnce(bool)>) {
+    if keyboard::modifiers_held() && start.elapsed().as_millis() < RELEASE_TIMEOUT_MS {
+        after(20, move || wait_then_paste(start, done));
+        return;
+    }
+    done(keyboard::send_keys(Some(VK_CONTROL), VK_V));
+}
+
+/// Pastes the clipboard's plain text, then puts every original format back.
+pub fn paste_plain() {
+    let Some(text) = text() else {
+        audio::play(Sound::Soft);
+        emit_text("plain-error", "There's no text on the clipboard to paste.");
+        return;
+    };
+    let saved = snapshot();
+    if let Err(err) = set_text(&text) {
+        emit_text("plain-error", &err);
+        return;
+    }
+    let ours = OWN_SEQUENCE.load(Ordering::Acquire);
+    paste_when_released(move |pasted| {
+        if !pasted {
+            emit_text(
+                "plain-error",
+                "Windows blocked the paste. Apps running as administrator can't receive it.",
+            );
+            return;
+        }
+        emit("plain-pasted");
+        after(RESTORE_AFTER_MS, move || {
+            // Something new was copied meanwhile: that wins.
+            if sequence() == ours && !saved.is_empty() {
+                let _ = write(&saved);
+            }
+        });
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{dib, drop_files, link_candidate, text_from, utf16_bytes};
+
+    #[test]
+    fn only_lone_web_links_are_cleaned() {
+        assert_eq!(
+            link_candidate("  https://a.example/x?utm_source=y \n"),
+            Some("https://a.example/x?utm_source=y")
+        );
+        assert_eq!(link_candidate("HTTP://A.EXAMPLE"), Some("HTTP://A.EXAMPLE"));
+        assert_eq!(link_candidate("see https://a.example"), None);
+        assert_eq!(link_candidate("ftp://a.example"), None);
+        assert_eq!(
+            link_candidate(&format!("https://a.example/{}", "x".repeat(9000))),
+            None
+        );
+    }
+
+    #[test]
+    fn text_round_trips_through_utf16() {
+        assert_eq!(text_from(&utf16_bytes("héllo ✓")), "héllo ✓");
+    }
+
+    #[test]
+    fn dib_is_bottom_up_and_opaque() {
+        // Two rows: top red, bottom blue (BGRA).
+        let pixels = [0, 0, 255, 0, 255, 0, 0, 0];
+        let packed = dib(&pixels, 1, 2);
+        assert_eq!(packed.len(), 40 + 8);
+        assert_eq!(&packed[40..44], &[255, 0, 0, 255], "bottom row first");
+        assert_eq!(&packed[44..48], &[0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn file_lists_end_with_two_nuls() {
+        let list = drop_files(&[std::path::Path::new("C:\\a.mp4")]);
+        assert_eq!(&list[..4], &[20, 0, 0, 0]);
+        assert_eq!(&list[list.len() - 4..], &[0, 0, 0, 0]);
+    }
+}
