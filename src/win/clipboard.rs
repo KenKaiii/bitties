@@ -433,7 +433,7 @@ pub fn paste_plain() {
         if !pasted {
             emit_text(
                 "plain-error",
-                "Windows blocked the paste. Apps running as administrator can't receive it.",
+                "Admin apps block pasting. It's still copied.",
             );
             return;
         }

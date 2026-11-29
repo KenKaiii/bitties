@@ -385,9 +385,7 @@ export function setupClean(send: Send, react: React = () => {}) {
 		const done = d?.lastClean;
 		if (done && !run) {
 			const total = done.cleared + done.trashed;
-			const trash = done.trashed
-				? ` ${bytes(done.trashed)} of it is in the Trash until you empty it.`
-				: "";
+			const trash = done.trashed ? ` ${bytes(done.trashed)} is in the Trash.` : "";
 			show(`Cleaned ${done.count}, freed ${bytes(total)}.${trash}`, "success");
 			request("deep_seen").catch(() => {});
 		}
@@ -563,7 +561,7 @@ export function setupClean(send: Send, react: React = () => {}) {
 			forceArmed.add(row.key);
 			button.textContent = "Confirm force close";
 			button.setAttribute("data-tone", "error");
-			show(`Force close ${row.title}? Anything unsaved in it is lost.`, "error");
+			show(`Force close ${row.title}? Unsaved work is lost.`, "error");
 			return;
 		}
 		forceArmed.delete(row.key);
@@ -624,7 +622,7 @@ export function setupClean(send: Send, react: React = () => {}) {
 			const ticked = runningRows().filter(runningTicked);
 			const first = ticked[0]?.title ?? "";
 			const names = ticked.length > 1 ? `${first} and ${ticked.length - 1} more` : first;
-			show(`Close ${names}? Apps are asked to quit, so they can save first.`);
+			show(`Close ${names}? They can save first.`);
 		} else {
 			const ticked = (deep?.rows ?? []).filter(deepTicked);
 			const trashed = ticked.filter((r) => r.removal === "trash").length;
@@ -681,7 +679,7 @@ export function setupClean(send: Send, react: React = () => {}) {
 		for (const row of runningRows()) runningChoice.set(row.key, sweep.includes(row.id));
 		resetConfirm();
 		renderRunning();
-		show("Ticked the leftovers that are safe to close at the end of the day.");
+		show("Ticked what's safe to close.");
 	});
 
 	fanBox.addEventListener("toggle", refreshFan);

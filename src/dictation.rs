@@ -103,7 +103,7 @@ fn forward_events(mut child: Child, on_event: impl Fn(&Event) + Send + 'static) 
             on_event(&Event {
                 kind: "error".to_string(),
                 text: format!(
-                    "Dictation stopped ({status:?}). If Bitties was started from a terminal, open the app itself instead: macOS checks the permissions of whatever launched it."
+                    "Dictation stopped ({status:?}). Open Bitties itself, not from a terminal."
                 ),
                 pasted: false,
             });

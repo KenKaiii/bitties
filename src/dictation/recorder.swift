@@ -193,7 +193,7 @@ final class Recorder: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOut
                     try? FileManager.default.removeItem(at: file)
                     clip = gifFile
                 } catch {
-                    emit("capture-error", ["message": "Couldn't make a GIF, so the MP4 was copied instead: \(error.localizedDescription)"])
+                    emit("capture-error", ["message": "GIF failed; copied the MP4: \(error.localizedDescription)"])
                 }
             }
             let delivered = clip
@@ -230,7 +230,7 @@ final class Recorder: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOut
         if case let RecorderError.message(text) = error { return text }
         let nsError = error as NSError
         if nsError.domain == SCStreamErrorDomain, nsError.code == SCStreamError.userDeclined.rawValue {
-            return "Allow Bitties under Screen Recording in System Settings › Privacy & Security, then try again."
+            return "Allow Bitties under Screen Recording in Privacy & Security."
         }
         return "Recording failed: \(nsError.localizedDescription)"
     }

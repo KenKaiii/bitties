@@ -139,10 +139,7 @@ fn start_download(dir: PathBuf) {
                 emit("ready");
                 warm_up();
             }
-            Err(err) => emit_text(
-                "error",
-                &format!("{err} Hold Ctrl+Win to try again; it picks up where it stopped."),
-            ),
+            Err(err) => emit_text("error", &format!("{err} Hold Ctrl+Win to resume.")),
         }
     });
 }
@@ -303,7 +300,7 @@ fn transcribe(recording: &Recording) -> Result<String, String> {
 
 fn empty_reason(error: Option<String>, peak: f32) -> String {
     if peak < 0.0001 {
-        return "No sound from the microphone. Check Settings › Privacy & security › Microphone (\"Let desktop apps access your microphone\") and your input device in Settings › System › Sound.".to_string();
+        return "No sound. Check Microphone access and your input device.".to_string();
     }
     error.unwrap_or_else(|| "Didn't catch anything. Hold Ctrl+Win and try again.".to_string())
 }
@@ -359,7 +356,7 @@ mod tests {
 
     #[test]
     fn silence_points_at_the_microphone_settings() {
-        assert!(empty_reason(None, 0.0).contains("Privacy & security › Microphone"));
+        assert!(empty_reason(None, 0.0).contains("Microphone access"));
         assert!(empty_reason(None, 0.2).contains("Hold Ctrl+Win"));
         assert_eq!(empty_reason(Some("boom".to_string()), 0.2), "boom");
     }

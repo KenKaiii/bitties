@@ -74,7 +74,15 @@ final class Dictation: @unchecked Sendable {
 
     // Picks the user's language and makes sure Apple's on-device speech model is installed.
     func prepare() async {
-        if let supported = await SpeechTranscriber.supportedLocale(equivalentTo: Locale.current) {
+        // The Region setting picks the accent (US English, region Australia hears en_AU), but only
+        // on an exact match: Apple maps English + Germany to South African English.
+        let current = Locale.current
+        let regional = await SpeechTranscriber.supportedLocales.first {
+            $0.language.languageCode == current.language.languageCode && $0.region == current.region
+        }
+        if let regional {
+            locale = regional
+        } else if let supported = await SpeechTranscriber.supportedLocale(equivalentTo: current) {
             locale = supported
         }
         let transcriber = makeTranscriber()
@@ -108,7 +116,7 @@ final class Dictation: @unchecked Sendable {
         guard phase == .idle else { return }
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
             Permissions.askOnce("mic")
-            emit("error", ["message": "Allow Bitties under Microphone in System Settings › Privacy & Security."])
+            emit("error", ["message": "Allow Bitties under Microphone in Privacy & Security."])
             return
         }
 
@@ -268,7 +276,7 @@ final class Dictation: @unchecked Sendable {
 
     private func emptyReason(error: Error?, timedOut: Bool) -> String {
         if peakLock.withLock({ peak }) < 0.0001 {
-            return "No sound from the microphone. Check Bitties under Microphone in System Settings › Privacy & Security, and your input device in Sound settings."
+            return "No sound. Check Microphone access and your input device."
         }
         if let error = error as NSError? {
             return "Speech recognition failed: \(error.localizedDescription) (\(error.domain) \(error.code))"
@@ -333,15 +341,12 @@ final class LevelMeter: @unchecked Sendable {
         let decibels = 20 * log10(max(sqrt(sum / Float(count)), 1e-6))
         // -55 dB (room hush) maps to 0, -15 dB (close speech) to 1.
         let normalized = min(max((decibels + 55) / 40, 0), 1)
-        lock.withLock { level = max(level, normalized) }
+        lock.withLock { level = normalized }
     }
 
-    // Loudest level since the last read, so short syllables between frames still show.
-    func take() -> CGFloat {
-        lock.withLock {
-            defer { level = 0 }
-            return CGFloat(level)
-        }
+    // The latest buffer's level; held between buffers (~12 a second) so the 60 fps bars don't pump.
+    func current() -> CGFloat {
+        lock.withLock { CGFloat(level) }
     }
 
     func reset() {
@@ -583,7 +588,6 @@ final class WaveOverlay {
     private let panel: NSPanel
     private let wave: WaveView
     private var timer: Timer?
-    private var frame = 0
 
     init(meter: LevelMeter) {
         self.meter = meter
@@ -620,11 +624,7 @@ final class WaveOverlay {
 
     private func tick() {
         panel.setFrameOrigin(Pill.origin(for: size))
-        frame += 1
-        // Bars scroll at 20 Hz; faster reads like jitter at this size.
-        if frame % 3 == 0 {
-            wave.push(level: wave.working ? 0 : meter.take())
-        }
+        wave.update(level: wave.working ? 0 : meter.current())
         wave.needsDisplay = true
     }
 }
@@ -635,26 +635,30 @@ final class WaveView: NSView {
     private static let barGap: CGFloat = 2
     private static let iconSize: CGFloat = 22
 
+    // Bars stay put: tallest in the middle, each swaying slowly at its own pace so speech looks alive.
+    private static let shape: [CGFloat] = [0.35, 0.55, 0.75, 0.9, 1, 0.9, 0.75, 0.55, 0.35]
+    private static let sway: [(speed: Double, offset: Double)] = [
+        (2.1, 0.0), (2.9, 1.7), (2.4, 3.1), (3.3, 0.9), (2.7, 2.4), (3.1, 4.2), (2.3, 1.2), (2.8, 3.6), (2.0, 5.0),
+    ]
+
     var working = false
     var locked = false
-    private var levels = [CGFloat](repeating: 0, count: WaveView.barCount)
+    private var level: CGFloat = 0
     private let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
 
     func reset() {
-        levels = [CGFloat](repeating: 0, count: Self.barCount)
+        level = 0
     }
 
-    func push(level: CGFloat) {
-        // Ease toward quieter levels so bars fall smoothly instead of snapping to zero.
-        let previous = levels.last ?? 0
-        levels.removeFirst()
-        levels.append(max(level, previous * 0.6))
+    // Eases toward the voice, a little quicker up than down, so bars glide instead of jumping.
+    func update(level target: CGFloat) {
+        level += (target - level) * (target > level ? 0.3 : 0.1)
     }
 
     override func draw(_ dirtyRect: NSRect) {
         Pill.drawBody(in: bounds)
         let icon = NSRect(x: 8, y: (bounds.height - Self.iconSize) / 2, width: Self.iconSize, height: Self.iconSize)
-        Bitty.hum(in: icon, mouth: (levels.suffix(2).max() ?? 0) * 1.4, thinking: working)
+        Bitty.hum(in: icon, mouth: level * 1.4, thinking: working)
 
         let count = Self.barCount
         let maxHeight = bounds.height - 12
@@ -662,16 +666,18 @@ final class WaveView: NSView {
         var x = icon.maxX + 5
         let time = Date.timeIntervalSinceReferenceDate
 
+        // A gentle pulse in place while the text is being worked out.
+        let pulse = reduceMotion ? 0.5 : CGFloat(sin(time * 3) + 1) / 2
         for index in 0..<count {
             let height: CGFloat
             var alpha: CGFloat = 1
             if working {
-                // A soft wave travelling across the bars while the text is being worked out.
-                let phase = reduceMotion ? 0 : sin(time * 6 - Double(index) * 0.7)
-                height = minHeight + maxHeight * 0.25 * CGFloat(phase + 1) / 2
-                alpha = 0.45 + 0.55 * CGFloat(phase + 1) / 2
+                height = minHeight + maxHeight * 0.3 * Self.shape[index] * pulse
+                alpha = 0.45 + 0.55 * pulse
             } else {
-                height = minHeight + (maxHeight - minHeight) * levels[index]
+                let (speed, offset) = Self.sway[index]
+                let swing = reduceMotion ? 1 : 0.65 + 0.35 * CGFloat(sin(time * speed + offset))
+                height = minHeight + (maxHeight - minHeight) * level * Self.shape[index] * swing
             }
             let bar = NSRect(x: x, y: (bounds.height - height) / 2, width: Self.barWidth, height: height)
             Pill.accent.withAlphaComponent(alpha).setFill()
@@ -984,7 +990,7 @@ final class FunctionKeyWatcher {
             emit("ready")
             return
         }
-        emit("error", ["message": "Allow Bitties under Input Monitoring in System Settings › Privacy & Security so it can see the fn key."])
+        emit("error", ["message": "Allow Bitties under Input Monitoring to use fn."])
         Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] timer in
             guard let self, self.install() else { return }
             timer.invalidate()

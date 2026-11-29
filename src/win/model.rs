@@ -107,9 +107,7 @@ fn fetch(
         .map_err(|err| format!("Couldn't check the speech model: {err}"))?;
     if size != file.size || hash != file.sha256 {
         let _ = std::fs::remove_file(&part);
-        return Err(
-            "The speech model download was damaged. Hold Ctrl+Win to try again.".to_string(),
-        );
+        return Err("Model download damaged. Hold Ctrl+Win to retry.".to_string());
     }
     std::fs::rename(&part, dir.join(file.name))
         .map_err(|err| format!("Couldn't save the speech model: {err}"))

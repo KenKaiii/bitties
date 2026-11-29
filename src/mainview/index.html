@@ -86,7 +86,7 @@
             <div class="setup-step" data-step="allow" hidden>
                 <header class="head">
                     <h1 tabindex="-1">Let Bitties help</h1>
-                    <p class="setup-lead">macOS asks before an app can see keys, the screen or the mic. Bitties only uses them when you call on it.</p>
+                    <p class="setup-lead">Bitties only uses these when you call on it.</p>
                 </header>
                 <ul class="rows setup-rows">
                     <li class="setup-row" data-row="accessibility">
@@ -147,7 +147,7 @@
             <div class="setup-step" data-step="shortcuts" hidden>
                 <header class="head">
                     <h1 tabindex="-1">Clear the way</h1>
-                    <p class="setup-lead">macOS keeps ⇧⌘4, ⇧⌘5 and the globe key for itself. Hand them to Bitties.</p>
+                    <p class="setup-lead">Hand ⇧⌘4, ⇧⌘5 and the globe key to Bitties.</p>
                 </header>
                 <ul class="rows setup-rows">
                     <li class="setup-row" data-row="screenshots">
@@ -197,7 +197,7 @@
             <div class="setup-step" data-step="dictation" hidden>
                 <header class="head">
                     <h1 tabindex="-1">Set up dictation</h1>
-                    <p class="setup-lead">Hold Ctrl+Win and talk, and Bitties types it for you. The speech model runs on this PC.</p>
+                    <p class="setup-lead">Hold Ctrl+Win and talk. Speech stays on this PC.</p>
                 </header>
                 <ul class="rows setup-rows">
                     <li class="setup-row" data-row="mic">
@@ -262,7 +262,7 @@
                         </span>
                     </li>
                 </ul>
-                <p class="hint setup-close" data-win="Closing the window keeps Bitties by the clock. Click its icon there to come back.">Closing the window keeps Bitties in the Dock. Click its icon to come back.</p>
+                <p class="hint setup-close" data-win="Closing keeps Bitties by the clock.">Closing keeps Bitties in the Dock.</p>
                 <div class="setup-foot">
                     <button class="link" type="button" data-nav="back">Back</button>
                     <div class="setup-foot-end">
@@ -290,7 +290,7 @@
                         </label>
                         <section class="pop-more style-kit" aria-labelledby="style-kit-title" data-mac-only>
                             <h2 class="pop-title" id="style-kit-title">Last page style</h2>
-                            <p class="pop-note" id="style-host">Press ⌥⇧⌘F with a page open in Safari, Chrome, Arc, Brave or Edge.</p>
+                            <p class="pop-note" id="style-host">Press ⌥⇧⌘F on a page in your browser.</p>
                             <ul class="swatches" id="style-colours" aria-label="Colours, click to copy" hidden></ul>
                             <ul class="style-fonts" id="style-fonts" aria-label="Fonts" hidden></ul>
                         </section>
@@ -324,7 +324,7 @@
                     <li class="row">
                         <span class="row-text">
                             <span class="row-label">Pin on top</span>
-                            <span class="row-desc">Floats the copied image; Esc closes it</span>
+                            <span class="row-desc">Floats the copied image</span>
                         </span>
                         <p class="keycaps small-caps"><kbd data-key="alt">⌥</kbd><kbd data-key="shift">⇧</kbd><kbd data-key="cmd">⌘</kbd><kbd>P</kbd></p>
                     </li>
@@ -358,8 +358,8 @@
 
             <details class="help" id="screenshot-help">
                 <summary>Shortcut not working?</summary>
-                <p data-win="Another app may already use these shortcuts, such as Snipping Tool, a screenshot tool or a game overlay. Turn its shortcut off or quit it, then try again.">Turn off the macOS ⇧⌘4 and ⇧⌘5 in System Settings › Keyboard › Keyboard Shortcuts › Screenshots, and turn off ⇧⌘2 in any app that already uses it. Then allow Bitties under Accessibility and Screen Recording in Privacy &amp; Security; recording needs Screen Recording too.</p>
-                <p data-mac-only>For page styles and Markdown, turn on Allow JavaScript from Apple Events: in Safari it's in the Develop menu, in Chrome, Brave and Edge it's under View › Developer.</p>
+                <p data-win="Another app may own these shortcuts. Turn it off or quit it.">Turn off ⇧⌘4 and ⇧⌘5 in Keyboard Shortcuts › Screenshots. Allow Bitties in Accessibility and Screen Recording.</p>
+                <p data-mac-only>Styles and Markdown need Allow JavaScript from Apple Events (Develop or View › Developer menu).</p>
             </details>
         </section>
 
@@ -370,7 +370,7 @@
             </header>
 
             <p class="say">Hold <kbd data-key="fn">fn</kbd> and talk.</p>
-            <p class="hint say-more" data-win="Or double-tap Ctrl+Win to talk hands-free, then tap it again to finish.">Or double-tap fn to talk hands-free, then tap it again to finish.</p>
+            <p class="hint say-more" data-win="Double-tap Ctrl+Win for hands-free.">Double-tap fn for hands-free.</p>
 
             <div class="dict-stage">
                 <div class="wave" id="dictation-wave" aria-hidden="true">
@@ -383,7 +383,7 @@
                     <label class="row">
                         <span class="row-text">
                             <span class="row-label">Tidy up what I say</span>
-                            <span class="row-desc" data-win="Drops um and uh, and turns &quot;comma&quot; or &quot;new line&quot; into the real thing">Drops filler words and applies "I mean" fixes; adds a second or two</span>
+                            <span class="row-desc" data-win="Drops um and uh; says &quot;comma&quot; as ,">Drops filler and "I mean" slips</span>
                         </span>
                         <input class="switch" type="checkbox" data-pref="tidy-dictation" aria-describedby="tidy-note" disabled>
                     </label>
@@ -393,7 +393,7 @@
 
             <details class="help" id="dictation-help">
                 <summary data-win="Ctrl+Win not working?">fn key not working?</summary>
-                <p data-win="Allow the microphone in Settings › Privacy &amp; security › Microphone, and turn on &quot;Let desktop apps access your microphone&quot;. The first time, Bitties downloads its speech model (670 MB). It can't paste into apps running as administrator; the text is still on your clipboard.">In System Settings › Keyboard, set "Press globe key to" to Do Nothing. Then allow Bitties under Microphone, Input Monitoring and Accessibility in Privacy &amp; Security.</p>
+                <p data-win="Allow desktop apps under Settings › Privacy › Microphone. Admin apps block pasting; the text stays copied.">Set "Press globe key to" Do Nothing. Allow Bitties in Microphone, Input Monitoring and Accessibility.</p>
             </details>
         </section>
 
@@ -456,7 +456,7 @@
                         <input class="switch" type="checkbox" data-utility="auto-hide-dock" disabled>
                     </label>
                 </li>
-                <li class="hint" id="share-safe-note" data-win="Desktop icons and the taskbar are hidden, the screen stays on and Keys are locked. Turn on Do not disturb yourself to hide notifications too." hidden>Desktop icons and the Dock are hidden, the screen stays on and Keys are locked. Turn on a Focus yourself to hide notifications too.</li>
+                <li class="hint" id="share-safe-note" data-win="Hides icons and taskbar, keeps the screen on, locks Keys." hidden>Hides icons and Dock, keeps the screen on, locks Keys.</li>
                 <li class="row">
                     <span class="row-label" id="sleep-display-label">Sleep display</span>
                     <button class="secondary small" type="button" id="sleep-display" aria-describedby="sleep-display-label">Sleep now</button>
@@ -483,7 +483,7 @@
                         <label class="row">
                             <span class="row-text">
                                 <span class="row-label">Remember what I copy</span>
-                                <span class="row-desc">Last 50 copies, in memory only; skips passwords and keys</span>
+                                <span class="row-desc">Last 50, in memory; skips passwords</span>
                             </span>
                             <input class="switch" type="checkbox" data-pref="clipboard-history" disabled>
                         </label>

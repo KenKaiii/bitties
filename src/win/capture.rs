@@ -148,7 +148,7 @@ fn ocr(image: &Image) -> Result<String, String> {
         image
     };
     let engine = OcrEngine::TryCreateFromUserProfileLanguages().map_err(|_| {
-        "Windows can't read text in your languages yet. Add one with text recognition in Settings › Time & language › Language & region.".to_string()
+        "Add a language with text recognition in Settings › Language & region.".to_string()
     })?;
     let bgra: Vec<u8> = image
         .rgba
@@ -237,8 +237,7 @@ pub fn recognize(path: PathBuf) {
 
 // The picture and `text` (the path, or path and note) on the clipboard as one item.
 fn put_agent_shot(path: &Path, text: &str) -> Result<(), String> {
-    let png = std::fs::read(path)
-        .map_err(|_| "The screenshot file went missing before it could be copied.".to_string())?;
+    let png = std::fs::read(path).map_err(|_| "The screenshot file went missing.".to_string())?;
     let image = decode(path)?;
     let bgra: Vec<u8> = image
         .rgba

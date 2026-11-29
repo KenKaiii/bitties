@@ -13,9 +13,8 @@ export const words = isWindows
 			store: "Credential Manager",
 			unlock: "Windows Hello",
 			model: "Downloading the speech model…",
-			notPasted:
-				"Copied. Paste it with Ctrl+V; apps running as administrator can't receive Bitties' paste.",
-			utilityError: "That didn't work. Try again, or change it in Windows Settings.",
+			notPasted: "Copied. Paste with Ctrl+V (admin apps block auto-paste).",
+			utilityError: "Didn't work. Try Windows Settings.",
 		}
 	: {
 			hold: "fn",
@@ -24,8 +23,8 @@ export const words = isWindows
 			store: "Keychain",
 			unlock: "Touch ID or your password",
 			model: "Downloading Apple's speech model…",
-			notPasted: "Copied. Allow Bitties under Accessibility to paste automatically.",
-			utilityError: "That didn't work. Check Bitties' permissions in System Settings.",
+			notPasted: "Copied. Allow Accessibility to auto-paste.",
+			utilityError: "Didn't work. Check permissions in System Settings.",
 		};
 
 const WINDOWS_KEYS: Record<string, string> = {

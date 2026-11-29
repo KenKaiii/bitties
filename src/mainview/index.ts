@@ -234,21 +234,18 @@ function setupScreenshot(): BittiesHandlers["onScreenshot"] {
 		else if (state === "reading") show("Reading the text…");
 		else if (state === "text-copied") copied(`Copied. Paste it anywhere with ${words.paste}.`);
 		else if (state === "text-empty") show(message || "No text found in that area.");
-		else if (state === "agent-copied")
-			copied("Copied the image and its path. Paste into Claude Code or Codex.");
+		else if (state === "agent-copied") copied("Copied the image and its path.");
 		else if (state === "record-selecting") show("Drag an area to record. Esc cancels.");
 		else if (state === "recording")
 			show(`Recording. Press ${words.record} or click Stop to finish.`);
 		else if (state === "clip-done") copied("Copied the clip. Paste it into a chat or email.");
 		else if (state === "colour-copied") copied(`Copied ${message}.`);
 		else if (state === "style-reading") show("Reading the page's styles…");
-		else if (state === "style-copied")
-			copied(`Copied ${message || "the page"}'s fonts and colours as CSS variables.`);
+		else if (state === "style-copied") copied(`Copied ${message || "the page"}'s styles as CSS.`);
 		else if (state === "pin-empty") show(message || "Copy an image first.");
 		else if (state === "markdown-reading") show("Reading the page…");
 		else if (state === "markdown-copied") copied(`Copied ${message || "the page"} as Markdown.`);
-		else if (state === "shot-note")
-			copied("Copied the shot and your note. Paste both into Claude Code or Codex.");
+		else if (state === "shot-note") copied("Copied the shot and your note.");
 		else if (state === "cancelled") show("Cancelled.");
 		else {
 			show(message || "Something went wrong.", "error");
@@ -487,7 +484,7 @@ function setupTidyNote(): BittiesHandlers["onTidyUnavailable"] {
 	const tidy = document.querySelector<HTMLInputElement>('[data-pref="tidy-dictation"]');
 	return (reason) => {
 		if (!note || !tidy?.checked) return;
-		note.textContent = `${reason} Until then Bitties pastes exactly what it heard.`;
+		note.textContent = `${reason} Pasting as heard for now.`;
 		note.hidden = false;
 	};
 }
@@ -498,7 +495,7 @@ function setupStyleKit(): BittiesHandlers["onStyleKit"] {
 	const fonts = document.getElementById("style-fonts");
 	return (kit) => {
 		if (!colours || !fonts) return;
-		if (host) host.textContent = `From ${kit.host || "the page"}. Click a colour to copy it.`;
+		if (host) host.textContent = `From ${kit.host || "the page"}. Click to copy.`;
 		colours.replaceChildren(
 			...kit.colors.map((colour) => {
 				const item = document.createElement("li");

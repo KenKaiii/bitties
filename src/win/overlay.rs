@@ -428,8 +428,7 @@ fn by_cursor(width: f32, height: f32, scale: f32) -> (i32, i32) {
 struct Wave {
     window: Layered,
     timer: Option<usize>,
-    levels: [f32; 9],
-    frame: u32,
+    level: f32,
     working: bool,
     // Hands-free: a little lock at the end of the pill.
     locked: bool,
@@ -475,14 +474,13 @@ pub fn show_wave(locked: bool) {
             *wave = Layered::new(false).map(|window| Wave {
                 window,
                 timer: None,
-                levels: [0.0; 9],
-                frame: 0,
+                level: 0.0,
                 working: false,
                 locked: false,
             });
         }
         let Some(wave) = wave.as_mut() else { return };
-        wave.levels = [0.0; 9];
+        wave.level = 0.0;
         wave.working = false;
         wave.locked = locked;
         let _ = audio::take_level();
@@ -512,23 +510,35 @@ pub fn hide_wave() {
     });
 }
 
+// Bars stay put: tallest in the middle, each swaying slowly at its own pace so speech looks alive.
+const BAR_SHAPE: [f32; 9] = [0.35, 0.55, 0.75, 0.9, 1.0, 0.9, 0.75, 0.55, 0.35];
+const BAR_SWAY: [(f32, f32); 9] = [
+    (2.1, 0.0),
+    (2.9, 1.7),
+    (2.4, 3.1),
+    (3.3, 0.9),
+    (2.7, 2.4),
+    (3.1, 4.2),
+    (2.3, 1.2),
+    (2.8, 3.6),
+    (2.0, 5.0),
+];
+
+// Eases toward the voice, a little quicker up than down, so bars glide instead of jumping.
+fn settle(level: f32, target: f32) -> f32 {
+    level + (target - level) * if target > level { 0.3 } else { 0.1 }
+}
+
 fn tick_wave() {
     WAVE.with(|wave| {
         let mut wave = wave.borrow_mut();
         let Some(wave) = wave.as_mut() else { return };
-        wave.frame = wave.frame.wrapping_add(1);
-        // Bars scroll at 20 Hz; faster reads like jitter at this size.
-        if wave.frame % 3 == 0 {
-            let level = if wave.working {
-                0.0
-            } else {
-                audio::take_level()
-            };
-            let previous = wave.levels[8];
-            wave.levels.rotate_left(1);
-            // Ease toward quieter levels so bars fall smoothly instead of snapping to zero.
-            wave.levels[8] = level.max(previous * 0.6);
-        }
+        let target = if wave.working {
+            0.0
+        } else {
+            audio::take_level()
+        };
+        wave.level = settle(wave.level, target);
         let scale = scale_at(cursor());
         let pill = if wave.locked { 102.0 } else { 86.0 };
         let (width, height) = (pill * scale, PILL_HEIGHT * scale);
@@ -544,31 +554,35 @@ fn tick_wave() {
             y: margin + (height - icon) / 2.0,
             size: icon,
         };
-        art.hum(
-            &mut canvas,
-            wave.levels[7].max(wave.levels[8]) * 1.4,
-            wave.working,
-        );
+        art.hum(&mut canvas, wave.level * 1.4, wave.working);
         let max_height = height - 12.0 * scale;
         let min_height = 3.0 * scale;
         let bar = 3.0 * scale;
         let mut x = art.x + icon + 5.0 * scale;
         let still = reduce_motion();
         let time = seconds();
-        for (index, level) in wave.levels.iter().enumerate() {
+        // A gentle pulse in place while the text is worked out.
+        let pulse = if still {
+            0.5
+        } else {
+            (time * 3.0).sin().midpoint(1.0)
+        };
+        for (shape, (speed, offset)) in BAR_SHAPE.into_iter().zip(BAR_SWAY) {
             let (bar_height, alpha) = if wave.working {
-                // A soft wave travelling across the bars while the text is worked out.
-                let phase = if still {
-                    0.0
-                } else {
-                    (time * 6.0 - index as f32 * 0.7).sin()
-                };
                 (
-                    min_height + max_height * 0.25 * (phase + 1.0) / 2.0,
-                    0.45 + 0.55 * (phase + 1.0) / 2.0,
+                    min_height + max_height * 0.3 * shape * pulse,
+                    0.45 + 0.55 * pulse,
                 )
             } else {
-                (min_height + (max_height - min_height) * level, 1.0)
+                let swing = if still {
+                    1.0
+                } else {
+                    0.65 + 0.35 * (time * speed + offset).sin()
+                };
+                (
+                    min_height + (max_height - min_height) * wave.level * shape * swing,
+                    1.0,
+                )
             };
             let y = margin + (height - bar_height) / 2.0;
             canvas.fill(

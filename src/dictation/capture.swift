@@ -75,7 +75,7 @@ enum Capture {
     static func copyShot(path: String) {
         guard let data = FileManager.default.contents(atPath: path) else {
             Sfx.shared.play(.soft)
-            emit("capture-error", ["message": "The screenshot file went missing before it could be copied."])
+            emit("capture-error", ["message": "The screenshot file went missing."])
             return
         }
         let item = NSPasteboardItem()

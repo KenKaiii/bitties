@@ -37,7 +37,7 @@ pub struct Recording {
     pub peak: f32,
 }
 
-const PRIVACY: &str = "Allow the microphone in Settings › Privacy & security › Microphone, and turn on \"Let desktop apps access your microphone\".";
+const PRIVACY: &str = "Allow desktop apps under Settings › Privacy › Microphone.";
 
 /// Windows has no prompt for desktop apps: the microphone is either allowed or switched off in
 /// Settings › Privacy & security › Microphone (for the whole PC, this user, or desktop apps).
@@ -86,7 +86,7 @@ impl Capture {
         let host = cpal::default_host();
         let device = host
             .default_input_device()
-            .ok_or("No microphone found. Plug one in or pick one in Settings › System › Sound.")?;
+            .ok_or("No microphone found. Pick one in Settings › Sound.")?;
         let config = device
             .default_input_config()
             .map_err(|err| describe(&err))?;

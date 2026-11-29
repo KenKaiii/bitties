@@ -154,8 +154,8 @@ export function setupOnboarding(sendToHost: Send) {
 				setDesc(
 					row,
 					id === "screenshots"
-						? "macOS didn't take it. Turn them off under Keyboard Shortcuts › Screenshots."
-						: "macOS didn't take it. Set “Press globe key to” to Do Nothing under Keyboard.",
+						? "Didn't take. Turn them off in Keyboard Shortcuts › Screenshots."
+						: "Didn't take. Set “Press globe key to” Do Nothing.",
 				);
 			}
 		}
@@ -166,7 +166,7 @@ export function setupOnboarding(sendToHost: Send) {
 			perms.speech === "preparing"
 				? "Downloading, just once. Carry on meanwhile."
 				: perms.speech === "failed"
-					? "Couldn't download it. Bitties tries again next time it opens."
+					? "Download failed. Retries next launch."
 					: perms.speech === "ready"
 						? "On this Mac, ready to go"
 						: "Checking…",
@@ -181,7 +181,7 @@ export function setupOnboarding(sendToHost: Send) {
 			perms.mic === "allowed"
 				? `Used only while you hold ${words.hold}`
 				: perms.mic === "denied"
-					? "Switched off. Turn on microphone access for desktop apps."
+					? "Off. Allow mic access for desktop apps."
 					: "Checking…",
 		);
 		const model = rowEl("model");
@@ -198,12 +198,12 @@ export function setupOnboarding(sendToHost: Send) {
 			);
 		} else if (perms.speech === "failed") {
 			button(model, "Try again");
-			setDesc(model, "The download stopped. Try again; it picks up where it left off.");
+			setDesc(model, "Download stopped. Try again to resume.");
 		} else if (perms.speech === "ready") {
 			setDesc(model, "On this PC, ready to go");
 		} else {
 			button(model, "Download (670 MB)");
-			setDesc(model, "670 MB, just once. You can carry on while it downloads.");
+			setDesc(model, "670 MB, just once.");
 		}
 	};
 
@@ -298,8 +298,8 @@ export function setupOnboarding(sendToHost: Send) {
 			send({ action: "perm-open", id: row });
 			status(
 				row === "mic"
-					? "System Settings is open. Switch Bitties on under Microphone."
-					: "System Settings is open. Drag Bitties into the list, or switch it on.",
+					? "Settings is open. Switch Bitties on under Microphone."
+					: "Settings is open. Switch Bitties on.",
 			);
 		} else if (name === "shortcuts") {
 			fixedAt[row] = Date.now();

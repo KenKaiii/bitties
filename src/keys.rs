@@ -151,14 +151,12 @@ mod device {
             UserConsentVerifierAvailability::Available => {}
             UserConsentVerifierAvailability::DisabledByPolicy => {
                 return Err(format!(
-                    "{LOCKED}Windows Hello is turned off on this PC, so Keys can't be unlocked."
+                    "{LOCKED}Windows Hello is off, so Keys can't unlock."
                 ));
             }
             UserConsentVerifierAvailability::DeviceBusy => return Err(locked()),
             _ => {
-                return Err(format!(
-                    "{NO_HELLO}Keys unlock with Windows Hello. Set up a PIN, fingerprint or face first."
-                ));
+                return Err(format!("{NO_HELLO}Set up Windows Hello to unlock Keys."));
             }
         }
         let interop: IUserConsentVerifierInterop =
@@ -401,7 +399,7 @@ const CONCEALED_TYPE: &str = "org.nspasteboard.ConcealedType";
 impl Keychain {
     fn error(err: security_framework::base::Error) -> String {
         match err.code() {
-            -25300 => "That key is gone. It may have been deleted outside Bitties.".to_string(),
+            -25300 => "That key is gone.".to_string(),
             -25299 => "A key with that name already exists.".to_string(),
             -128 => "Keychain access was cancelled.".to_string(),
             _ => format!("Keychain error: {err}"),
@@ -521,7 +519,7 @@ const MAX_CREDENTIAL_BYTES: usize = 2560;
 fn check_credential_size(key: &str) -> Result<(), String> {
     if key.len() > MAX_CREDENTIAL_BYTES {
         return Err(format!(
-            "That key is too long to store: Windows Credential Manager holds up to {MAX_CREDENTIAL_BYTES} bytes."
+            "Too long: Credential Manager holds {MAX_CREDENTIAL_BYTES} bytes max."
         ));
     }
     Ok(())
@@ -551,7 +549,7 @@ mod credentials {
 
     fn error(err: &windows::core::Error) -> String {
         if err.code() == ERROR_NOT_FOUND.to_hresult() {
-            "That key is gone. It may have been deleted outside Bitties.".to_string()
+            "That key is gone.".to_string()
         } else {
             format!("Credential Manager error: {}", err.message())
         }

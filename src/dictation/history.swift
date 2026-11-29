@@ -283,7 +283,7 @@ final class HistoryPanel: NSObject, NSSearchFieldDelegate, NSTableViewDataSource
         if !shown.isEmpty { table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false) }
         note.isHidden = !shown.isEmpty
         if !history.enabled {
-            note.stringValue = "Turn on “Remember what I copy” in Bitties › Utilities, and your copies show up here."
+            note.stringValue = "Turn on “Remember what I copy” in Utilities."
         } else if history.items.isEmpty {
             note.stringValue = "Nothing copied yet."
         } else {

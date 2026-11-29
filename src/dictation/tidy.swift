@@ -33,9 +33,9 @@ enum Tidy {
         case .unavailable(.deviceNotEligible):
             return "Tidy up needs a Mac that supports Apple Intelligence."
         case .unavailable(.appleIntelligenceNotEnabled):
-            return "Turn on Apple Intelligence in System Settings to tidy up dictation."
+            return "Tidy up needs Apple Intelligence."
         case .unavailable(.modelNotReady):
-            return "Apple Intelligence is still downloading. Tidy up will start working once it's ready."
+            return "Apple Intelligence is still downloading."
         case .unavailable:
             return "Apple Intelligence isn't available right now."
         }

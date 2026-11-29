@@ -198,10 +198,7 @@ export function setupKeys(send: Send, react: React = () => {}) {
 		} else if (!loaded) {
 			empty.hidden = false;
 		} else if (entries.length === 0) {
-			empty.textContent =
-				view === "clients"
-					? `No client keys yet. Add one and it's stored in your ${words.store}.`
-					: `No keys yet. Add one and it's stored in your ${words.store}.`;
+			empty.textContent = view === "clients" ? "No client keys yet." : "No keys yet.";
 			empty.hidden = false;
 		} else if (shown.length === 0) {
 			empty.textContent = `No keys match "${search.value.trim()}".`;
@@ -574,8 +571,7 @@ export function setupKeys(send: Send, react: React = () => {}) {
 	function stayUnlocked() {
 		window.clearTimeout(idleTimer);
 		idleTimer = window.setTimeout(
-			() =>
-				lock(new LockedError(`Keys locked after an hour away. Unlock them with ${words.unlock}.`)),
+			() => lock(new LockedError(`Locked after an hour away. Use ${words.unlock}.`)),
 			IDLE_MS,
 		);
 	}

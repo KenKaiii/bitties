@@ -69,7 +69,7 @@ enum PlainPaste {
             return
         }
         guard AXIsProcessTrusted() else {
-            emit("plain-error", ["message": "Allow Bitties under Accessibility in System Settings › Privacy & Security to paste."])
+            emit("plain-error", ["message": "Allow Bitties under Accessibility to paste."])
             return
         }
         let saved = (pasteboard.pasteboardItems ?? []).map { item in
