@@ -159,16 +159,10 @@ pub struct Kit {
 
 const MAX_COLOURS: usize = 8;
 
-/// Reads osascript's output; Arc hands the JSON back wrapped in quotes, so a string result is decoded again.
 fn parse_page(stdout: &str) -> Result<Page, String> {
-    let raw = stdout.trim();
-    let mut value: serde_json::Value = serde_json::from_str(raw)
-        .map_err(|_| "The page didn't send back its styles.".to_string())?;
-    if let serde_json::Value::String(inner) = &value {
-        value = serde_json::from_str(inner)
-            .map_err(|_| "The page didn't send back its styles.".to_string())?;
-    }
-    serde_json::from_value(value).map_err(|_| "The page didn't send back its styles.".to_string())
+    page_json(stdout)
+        .and_then(|value| serde_json::from_value(value).ok())
+        .ok_or_else(|| "The page didn't send back its styles.".to_string())
 }
 
 // Page text ends up inside CSS comments and strings, so anything that could close them is dropped.
@@ -197,13 +191,16 @@ fn is_size(text: &str) -> bool {
     })
 }
 
-fn build_kit(page: &Page) -> Kit {
-    let host: String = page
-        .host
-        .chars()
+/// A page's host, cut down to the characters a host can have.
+pub(crate) fn safe_host(host: &str) -> String {
+    host.chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
         .take(253)
-        .collect();
+        .collect()
+}
+
+fn build_kit(page: &Page) -> Kit {
+    let host = safe_host(&page.host);
     let fonts: Vec<KitFont> = page
         .fonts
         .iter()
@@ -268,13 +265,16 @@ fn error_code(stderr: &str) -> Option<i64> {
     trimmed[open + 1..].strip_suffix(')')?.parse().ok()
 }
 
-/// Turns an osascript failure into the steps that fix it.
-pub fn explain_error(browser: Browser, stderr: &str) -> String {
+/// The style kit's hotkey, for its error messages.
+pub const STYLE_HOTKEY: &str = "⌥⇧⌘F";
+
+/// Turns an osascript failure into the steps that fix it; `hotkey` is the one to press again.
+pub fn explain_error(browser: Browser, stderr: &str, hotkey: &str) -> String {
     let code = error_code(stderr);
     let name = browser.name;
     if code == Some(-1743) {
         return format!(
-            "Allow Bitties to control {name} in System Settings › Privacy & Security › Automation, then press ⌥⇧⌘F again."
+            "Allow Bitties to control {name} in System Settings › Privacy & Security › Automation, then press {hotkey} again."
         );
     }
     let js_off = stderr.contains("Allow JavaScript from Apple Events")
@@ -285,10 +285,10 @@ pub fn explain_error(browser: Browser, stderr: &str) -> String {
     if js_off {
         return match browser.engine {
             Engine::Safari => format!(
-                "In {name}, open Settings › Advanced and tick \"Show features for web developers\". Then choose Develop › Allow JavaScript from Apple Events and press ⌥⇧⌘F again."
+                "In {name}, open Settings › Advanced and tick \"Show features for web developers\". Then choose Develop › Allow JavaScript from Apple Events and press {hotkey} again."
             ),
             Engine::Chromium => format!(
-                "In {name}, choose View › Developer › Allow JavaScript from Apple Events, then press ⌥⇧⌘F again."
+                "In {name}, choose View › Developer › Allow JavaScript from Apple Events, then press {hotkey} again."
             ),
         };
     }
@@ -304,16 +304,16 @@ pub fn explain_error(browser: Browser, stderr: &str) -> String {
 }
 
 #[cfg(target_os = "macos")]
-fn front_bundle_id() -> Option<String> {
+pub(crate) fn front_bundle_id() -> Option<String> {
     objc2::rc::autoreleasepool(|_| {
         let app = objc2_app_kit::NSWorkspace::sharedWorkspace().frontmostApplication()?;
         Some(app.bundleIdentifier()?.to_string())
     })
 }
 
-/// Reads the front browser tab and builds the kit; errors are ready to show.
+/// Runs `script` in the front browser tab and returns what it printed; errors are ready to show.
 #[cfg(target_os = "macos")]
-pub fn read_front_page() -> Result<Kit, String> {
+pub(crate) fn run_in_front_tab(script: &str, hotkey: &str) -> Result<String, String> {
     let browser = front_bundle_id()
         .as_deref()
         .and_then(browser_for)
@@ -327,16 +327,33 @@ pub fn read_front_page() -> Result<Kit, String> {
             "-e",
             "end run",
         ])
-        .arg(PAGE_SCRIPT)
+        .arg(script)
         .output()
         .map_err(|err| format!("Could not start osascript: {err}"))?;
     if !output.status.success() {
         return Err(explain_error(
             browser,
             &String::from_utf8_lossy(&output.stderr),
+            hotkey,
         ));
     }
-    let page = parse_page(&String::from_utf8_lossy(&output.stdout))?;
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Osascript's output as JSON; Arc hands it back wrapped in quotes, so a string is decoded again.
+pub(crate) fn page_json(stdout: &str) -> Option<serde_json::Value> {
+    let mut value: serde_json::Value = serde_json::from_str(stdout.trim()).ok()?;
+    if let serde_json::Value::String(inner) = &value {
+        value = serde_json::from_str(inner).ok()?;
+    }
+    Some(value)
+}
+
+/// Reads the front browser tab and builds the kit; errors are ready to show.
+#[cfg(target_os = "macos")]
+pub fn read_front_page() -> Result<Kit, String> {
+    let stdout = run_in_front_tab(PAGE_SCRIPT, STYLE_HOTKEY)?;
+    let page = parse_page(&stdout)?;
     let kit = build_kit(&page);
     if kit.fonts.is_empty() && kit.colors.is_empty() {
         return Err("That page has no visible text or colours to copy.".to_string());
@@ -395,33 +412,39 @@ mod tests {
         let safari = browser_for("com.apple.Safari").unwrap();
         let chrome = browser_for("com.google.Chrome").unwrap();
         assert!(
-            explain_error(safari, "execution error: Safari got an error: You must enable the 'Allow JavaScript from Apple Events' option in Safari's Develop menu to use 'do JavaScript'. (8)")
+            explain_error(safari, "execution error: Safari got an error: You must enable the 'Allow JavaScript from Apple Events' option in Safari's Develop menu to use 'do JavaScript'. (8)", STYLE_HOTKEY)
                 .contains("Develop › Allow JavaScript from Apple Events")
         );
         assert!(
             explain_error(
                 safari,
-                "execution error: Safari got an error: something. (8)"
+                "execution error: Safari got an error: something. (8)",
+                STYLE_HOTKEY
             )
             .starts_with("In Safari, open Settings › Advanced")
         );
         assert!(
-            explain_error(chrome, "execution error: Google Chrome got an error: Executing JavaScript through AppleScript is turned off. (12)")
-                .contains("View › Developer › Allow JavaScript from Apple Events")
+            explain_error(chrome, "execution error: Google Chrome got an error: Executing JavaScript through AppleScript is turned off. (12)", "⌥⇧⌘M")
+                .ends_with("Allow JavaScript from Apple Events, then press ⌥⇧⌘M again.")
         );
         assert!(
             explain_error(
                 chrome,
-                "execution error: Not authorized to send Apple events to Google Chrome. (-1743)"
+                "execution error: Not authorized to send Apple events to Google Chrome. (-1743)",
+                STYLE_HOTKEY
             )
-            .contains("Privacy & Security › Automation")
+            .contains("Privacy & Security › Automation, then press ⌥⇧⌘F again.")
         );
         assert_eq!(
-            explain_error(chrome, "execution error: Can’t get window 1. (-1728)"),
+            explain_error(
+                chrome,
+                "execution error: Can’t get window 1. (-1728)",
+                STYLE_HOTKEY
+            ),
             "Open a page in Chrome first."
         );
         assert_eq!(
-            explain_error(chrome, "boom"),
+            explain_error(chrome, "boom", STYLE_HOTKEY),
             "Couldn't read the page in Chrome: boom"
         );
     }

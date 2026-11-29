@@ -58,6 +58,14 @@ pub fn handle(op: &str, args: &Value) -> Result<Value, String> {
     run(&mut Keychain, op, args)
 }
 
+/// Share-safe mode: the next Keys request asks for Touch ID, the password or Windows Hello again.
+pub fn lock_now() {
+    LAST_USED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+}
+
 // Never unlocked this launch, idle an hour or more, or the clock went backwards.
 fn needs_unlock(last: Option<SystemTime>, now: SystemTime) -> bool {
     last.is_none_or(|last| !matches!(now.duration_since(last), Ok(idle) if idle < IDLE))
@@ -387,6 +395,9 @@ fn name_taken(names: &[String], name: &str, except: Option<&str>) -> bool {
 struct Keychain;
 
 #[cfg(target_os = "macos")]
+const CONCEALED_TYPE: &str = "org.nspasteboard.ConcealedType";
+
+#[cfg(target_os = "macos")]
 impl Keychain {
     fn error(err: security_framework::base::Error) -> String {
         match err.code() {
@@ -451,26 +462,23 @@ impl Backend for Keychain {
             .map_err(Self::error)
     }
 
+    // Marked concealed (nspasteboard.org), so clipboard history, Bitties' included, never keeps it.
     fn copy(&self, text: &str) -> Result<(), String> {
-        use std::io::Write;
-        use std::process::{Command, Stdio};
-        // Through stdin, never argv, so the key doesn't show up in the process list.
-        let mut child = Command::new("/usr/bin/pbcopy")
-            .stdin(Stdio::piped())
-            .spawn()
-            .map_err(|err| format!("Couldn't reach the clipboard: {err}"))?;
-        let wrote = child
-            .stdin
-            .take()
-            .ok_or("Couldn't reach the clipboard.")?
-            .write_all(text.as_bytes());
-        let status = child
-            .wait()
-            .map_err(|err| format!("Couldn't reach the clipboard: {err}"))?;
-        if wrote.is_err() || !status.success() {
-            return Err("Couldn't copy to the clipboard.".to_string());
-        }
-        Ok(())
+        use objc2_foundation::NSString;
+        objc2::rc::autoreleasepool(|_| {
+            let pasteboard = objc2_app_kit::NSPasteboard::generalPasteboard();
+            pasteboard.clearContents();
+            let wrote = pasteboard.setString_forType(
+                &NSString::from_str(text),
+                &NSString::from_str("public.utf8-plain-text"),
+            ) && pasteboard
+                .setString_forType(&NSString::from_str(""), &NSString::from_str(CONCEALED_TYPE));
+            if wrote {
+                Ok(())
+            } else {
+                Err("Couldn't copy to the clipboard.".to_string())
+            }
+        })
     }
 }
 

@@ -17,7 +17,7 @@ use crate::clean::alerts::{self, AlertState, Level};
 use crate::clean::deepclean;
 use crate::clean::docker_activity::Activity;
 use crate::clean::engine::assess::{self, Context, Verdict, fmt_bytes, fmt_duration};
-use crate::clean::engine::model::{Group, Kind};
+use crate::clean::engine::model::{Group, Kind, ProcInfo};
 use crate::clean::log::Log;
 use crate::clean::platform;
 use crate::clean::sampler::{self, Sampler, Stats};
@@ -235,6 +235,27 @@ pub fn start(data_dir: &Path, home: Option<&Path>, events: Events) {
     {
         spawn_background(state);
     }
+}
+
+/// Keep awake's agent mode: true while a Claude Code or Codex session has worked in the last
+/// 5 minutes. True before Clean is running, so an agent run is never cut short.
+pub fn agents_working() -> bool {
+    let Some(state) = STATE.get() else {
+        return true;
+    };
+    let procs = lock(&state.sampler).snapshot(&HashMap::new());
+    agents_busy(&procs)
+}
+
+fn agents_busy(procs: &[ProcInfo]) -> bool {
+    procs.iter().any(|p| {
+        p.owned_by_user
+            && (p.cpu >= 2.0 || p.idle_secs < 5 * 60)
+            && matches!(
+                crate::clean::engine::classify::classify_cli(p),
+                Some((Kind::AgentSession, _))
+            )
+    })
 }
 
 pub fn now_secs() -> u64 {
@@ -1613,6 +1634,30 @@ pub fn summary_line(stats: &Stats) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn agent(name: &str, cpu: f32, idle_secs: u64) -> ProcInfo {
+        ProcInfo {
+            pid: 7,
+            name: name.into(),
+            cmd: vec![name.into()],
+            owned_by_user: true,
+            cpu,
+            idle_secs,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn keep_awake_follows_busy_agent_sessions() {
+        assert!(agents_busy(&[agent("claude", 12.0, 0)]));
+        assert!(agents_busy(&[agent("codex", 0.0, 120)]), "worked 2 min ago");
+        assert!(!agents_busy(&[agent("claude", 0.5, 600)]), "quiet 10 min");
+        assert!(!agents_busy(&[agent("node", 40.0, 0)]), "not an agent");
+        let mut someone_elses = agent("claude", 50.0, 0);
+        someone_elses.owned_by_user = false;
+        assert!(!agents_busy(&[someone_elses]));
+        assert!(!agents_busy(&[]));
+    }
 
     fn leftover(root: u32, port: u16, dir: &str) -> Group {
         Group {

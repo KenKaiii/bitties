@@ -1038,8 +1038,14 @@ kbd.down {
 	padding-top: 8px;
 }
 
+/* Only takes room when there's something to say; the list above gives way, so nothing jumps. */
 .clean-footer .status {
+	min-height: 0;
 	margin: 0 0 8px;
+}
+
+.clean-footer .status:empty {
+	margin: 0;
 }
 
 .clean-actions {
@@ -1770,4 +1776,16 @@ kbd.down {
 	.wave.on span {
 		transform: scaleY(0.6);
 	}
+}
+
+/* A row with more than one control at its end (Keep awake's length and switch). */
+.row-end {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 10px;
+}
+
+.say-more {
+	margin-top: 8px;
 }

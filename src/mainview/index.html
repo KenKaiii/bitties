@@ -321,6 +321,13 @@
                         </span>
                         <p class="keycaps small-caps"><kbd data-key="alt">⌥</kbd><kbd data-key="shift">⇧</kbd><kbd data-key="cmd">⌘</kbd><kbd data-key="5">5</kbd></p>
                     </li>
+                    <li class="row">
+                        <span class="row-text">
+                            <span class="row-label">Pin on top</span>
+                            <span class="row-desc">Floats the copied image; Esc closes it</span>
+                        </span>
+                        <p class="keycaps small-caps"><kbd data-key="alt">⌥</kbd><kbd data-key="shift">⇧</kbd><kbd data-key="cmd">⌘</kbd><kbd>P</kbd></p>
+                    </li>
                 </ul>
             </section>
 
@@ -339,13 +346,20 @@
                         <span class="row-label">A page's fonts and colours</span>
                         <p class="keycaps small-caps"><kbd data-key="alt">⌥</kbd><kbd data-key="shift">⇧</kbd><kbd data-key="cmd">⌘</kbd><kbd>F</kbd></p>
                     </li>
+                    <li class="row" data-mac-only>
+                        <span class="row-text">
+                            <span class="row-label">A page as Markdown</span>
+                            <span class="row-desc">Or just the part you selected</span>
+                        </span>
+                        <p class="keycaps small-caps"><kbd data-key="alt">⌥</kbd><kbd data-key="shift">⇧</kbd><kbd data-key="cmd">⌘</kbd><kbd>M</kbd></p>
+                    </li>
                 </ul>
             </section>
 
             <details class="help" id="screenshot-help">
                 <summary>Shortcut not working?</summary>
                 <p data-win="Another app may already use these shortcuts, such as Snipping Tool, a screenshot tool or a game overlay. Turn its shortcut off or quit it, then try again.">Turn off the macOS ⇧⌘4 and ⇧⌘5 in System Settings › Keyboard › Keyboard Shortcuts › Screenshots, and turn off ⇧⌘2 in any app that already uses it. Then allow Bitties under Accessibility and Screen Recording in Privacy &amp; Security; recording needs Screen Recording too.</p>
-                <p data-mac-only>For page styles, turn on Allow JavaScript from Apple Events: in Safari it's in the Develop menu, in Chrome, Brave and Edge it's under View › Developer.</p>
+                <p data-mac-only>For page styles and Markdown, turn on Allow JavaScript from Apple Events: in Safari it's in the Develop menu, in Chrome, Brave and Edge it's under View › Developer.</p>
             </details>
         </section>
 
@@ -356,6 +370,7 @@
             </header>
 
             <p class="say">Hold <kbd data-key="fn">fn</kbd> and talk.</p>
+            <p class="hint say-more" data-win="Or double-tap Ctrl+Win to talk hands-free, then tap it again to finish.">Or double-tap fn to talk hands-free, then tap it again to finish.</p>
 
             <div class="dict-stage">
                 <div class="wave" id="dictation-wave" aria-hidden="true">
@@ -392,11 +407,27 @@
                 <li>
                     <label class="row">
                         <span class="row-text">
-                            <span class="row-label">Keep awake</span>
-                            <span class="row-desc">While Bitties is open</span>
+                            <span class="row-label">Share-safe mode</span>
+                            <span class="row-desc" id="share-safe-desc">Before you share your screen</span>
                         </span>
-                        <input class="switch" type="checkbox" data-utility="keep-awake" disabled>
+                        <input class="switch" type="checkbox" data-utility="share-safe" aria-describedby="share-safe-desc" disabled>
                     </label>
+                </li>
+                <li class="row">
+                    <label class="row-text" for="keep-awake-switch">
+                        <span class="row-label">Keep awake</span>
+                        <span class="row-desc" id="keep-awake-desc">While Bitties is open</span>
+                    </label>
+                    <span class="row-end">
+                        <select class="select" id="keep-awake-mode" aria-label="How long to keep awake" disabled>
+                            <option value="always">Until I turn it off</option>
+                            <option value="30m">30 minutes</option>
+                            <option value="1h">1 hour</option>
+                            <option value="2h">2 hours</option>
+                            <option value="agents">While agents work</option>
+                        </select>
+                        <input class="switch" type="checkbox" id="keep-awake-switch" data-utility="keep-awake" aria-describedby="keep-awake-desc" disabled>
+                    </span>
                 </li>
                 <li>
                     <label class="row">
@@ -425,6 +456,7 @@
                         <input class="switch" type="checkbox" data-utility="auto-hide-dock" disabled>
                     </label>
                 </li>
+                <li class="hint" id="share-safe-note" data-win="Desktop icons and the taskbar are hidden, the screen stays on and Keys are locked. Turn on Do not disturb yourself to hide notifications too." hidden>Desktop icons and the Dock are hidden, the screen stays on and Keys are locked. Turn on a Focus yourself to hide notifications too.</li>
                 <li class="row">
                     <span class="row-label" id="sleep-display-label">Sleep display</span>
                     <button class="secondary small" type="button" id="sleep-display" aria-describedby="sleep-display-label">Sleep now</button>
@@ -446,6 +478,19 @@
                     <li class="row">
                         <span class="row-label">Paste as plain text</span>
                         <p class="keycaps small-caps"><kbd data-key="alt">⌥</kbd><kbd data-key="shift">⇧</kbd><kbd data-key="cmd">⌘</kbd><kbd>V</kbd></p>
+                    </li>
+                    <li>
+                        <label class="row">
+                            <span class="row-text">
+                                <span class="row-label">Remember what I copy</span>
+                                <span class="row-desc">Last 50 copies, in memory only; skips passwords and keys</span>
+                            </span>
+                            <input class="switch" type="checkbox" data-pref="clipboard-history" disabled>
+                        </label>
+                    </li>
+                    <li class="row">
+                        <span class="row-label">Clipboard history</span>
+                        <p class="keycaps small-caps"><kbd data-key="alt">⌥</kbd><kbd data-key="shift">⇧</kbd><kbd data-key="cmd">⌘</kbd><kbd>H</kbd></p>
                     </li>
                 </ul>
             </section>

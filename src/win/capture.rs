@@ -1,18 +1,43 @@
 //! Screenshots on Windows, plus reading a QR code or text from one and copying agent shots.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::DataWriter;
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 use super::audio::{self, Sound};
 use super::{after, clipboard, emit_text, init_thread, on_helper, overlay, select};
 
 const READ_LIMIT_MS: u32 = 10_000;
+// Point & Tell: how long after an agent shot a dictated note still rides along with it.
+const NOTE_WINDOW: Duration = Duration::from_secs(30);
+
+struct AgentShot {
+    path: PathBuf,
+    sequence: u32,
+    front: u32,
+    at: Instant,
+}
+
+thread_local! {
+    static LAST_AGENT_SHOT: RefCell<Option<AgentShot>> = const { RefCell::new(None) };
+}
+
+fn front_pid() -> u32 {
+    let mut pid = 0u32;
+    // SAFETY: plain queries about the foreground window; the pid is written into a local.
+    unsafe {
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&raw mut pid));
+    }
+    pid
+}
 
 /// Lets the user pick an area or window; copies it, or saves a PNG to `save_to`. False if cancelled.
 pub fn take_screenshot(
@@ -210,23 +235,57 @@ pub fn recognize(path: PathBuf) {
     });
 }
 
+// The picture and `text` (the path, or path and note) on the clipboard as one item.
+fn put_agent_shot(path: &Path, text: &str) -> Result<(), String> {
+    let png = std::fs::read(path)
+        .map_err(|_| "The screenshot file went missing before it could be copied.".to_string())?;
+    let image = decode(path)?;
+    let bgra: Vec<u8> = image
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|p| [p[2], p[1], p[0], 255])
+        .collect();
+    clipboard::set_agent_shot(
+        &bgra,
+        image.width as i32,
+        image.height as i32,
+        png,
+        path,
+        text,
+    )
+}
+
+/// Point & Tell: true when `note` was added to the agent shot still on the clipboard.
+/// Only within 30 s, with nothing copied since and the same app in front; otherwise the
+/// dictation pastes as usual (say, after the shot was already pasted into a terminal).
+pub fn attach_note(note: &str) -> bool {
+    let Some(shot) = LAST_AGENT_SHOT.with(|last| last.borrow_mut().take()) else {
+        return false;
+    };
+    let current = shot.at.elapsed() < NOTE_WINDOW
+        && clipboard::sequence() == shot.sequence
+        && front_pid() == shot.front;
+    let text = format!("{} {note}", shot.path.display());
+    current && put_agent_shot(&shot.path, &text).is_ok()
+}
+
 /// One clipboard item holding the picture and its path: image-aware apps take the picture, terminals the path.
 pub fn copy_shot(path: &Path) {
-    let copied = std::fs::read(path)
-        .map_err(|_| "The screenshot file went missing before it could be copied.".to_string())
-        .and_then(|png| {
-            let image = decode(path)?;
-            let bgra: Vec<u8> = image
-                .rgba
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .flat_map(|p| [p[2], p[1], p[0], 255])
-                .collect();
-            clipboard::set_agent_shot(&bgra, image.width as i32, image.height as i32, png, path)
-        });
+    let copied = put_agent_shot(path, &path.display().to_string());
     match copied {
-        Ok(()) => overlay::show_copied(),
+        Ok(()) => {
+            LAST_AGENT_SHOT.with(|last| {
+                *last.borrow_mut() = Some(AgentShot {
+                    path: path.to_path_buf(),
+                    sequence: clipboard::sequence(),
+                    front: front_pid(),
+                    at: Instant::now(),
+                });
+            });
+            overlay::show_copied();
+        }
         Err(err) => {
             audio::play(Sound::Soft);
             emit_text("capture-error", &err);

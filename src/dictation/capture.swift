@@ -82,6 +82,7 @@ enum Capture {
         item.setData(data, forType: .png)
         item.setString(path, forType: .string)
         writePasteboard { $0.writeObjects([item]) }
+        AgentNote.remember(path: path, data: data)
         showCopied()
     }
 
@@ -110,5 +111,34 @@ enum Capture {
         guard let srgb = colour.usingColorSpace(.sRGB) else { return nil }
         let channel = { (value: CGFloat) in Int((min(max(value, 0), 1) * 255).rounded()) }
         return String(format: "#%02X%02X%02X", channel(srgb.redComponent), channel(srgb.greenComponent), channel(srgb.blueComponent))
+    }
+}
+
+// Point & Tell: words dictated right after an agent shot, in the same app, ride along with it.
+enum AgentNote {
+    private static let window: TimeInterval = 30
+    private static var last: (path: String, data: Data, changeCount: Int, front: pid_t, at: Date)?
+
+    static func remember(path: String, data: Data) {
+        guard let front = NSWorkspace.shared.frontmostApplication?.processIdentifier else {
+            last = nil
+            return
+        }
+        last = (path, data, NSPasteboard.general.changeCount, front, Date())
+    }
+
+    // Only while the shot is under 30 s old, still on the clipboard, and its app is still in front;
+    // otherwise (say, after pasting it into a terminal) dictation pastes as usual.
+    static func attach(_ note: String) -> Bool {
+        guard let shot = last else { return false }
+        last = nil
+        guard Date().timeIntervalSince(shot.at) < window,
+              NSPasteboard.general.changeCount == shot.changeCount,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == shot.front else { return false }
+        let item = NSPasteboardItem()
+        item.setData(shot.data, forType: .png)
+        item.setString("\(shot.path) \(note)", forType: .string)
+        writePasteboard { $0.writeObjects([item]) }
+        return true
     }
 }

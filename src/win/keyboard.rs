@@ -4,6 +4,10 @@
 
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::sync::OnceLock;
+use std::time::Instant;
+
+use crate::handsfree::Taps;
 
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -38,6 +42,15 @@ struct Keys {
     other_key: bool,
     press: u32,
     reported: String,
+    // Hands-free: when the hold began, recent taps, and a release that isn't a dictation release.
+    down_at: u64,
+    taps: Taps,
+    ignore_release: bool,
+}
+
+fn now_ms() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    u64::try_from(START.get_or_init(Instant::now).elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 thread_local! {
@@ -53,7 +66,7 @@ pub struct Modifiers {
     pub win: bool,
 }
 
-/// Bitties' combos with Ctrl standing in for ⌘ (the style kit is macOS-only).
+/// Bitties' combos with Ctrl standing in for ⌘ (the style kit and Markdown copy are macOS-only).
 pub fn shortcut_event(vk: u32, mods: Modifiers) -> Option<&'static str> {
     if !mods.ctrl || !mods.shift || mods.win {
         return None;
@@ -67,6 +80,8 @@ pub fn shortcut_event(vk: u32, mods: Modifiers) -> Option<&'static str> {
         (true, '5') => "record-shortcut",
         (true, 'C') => "colour-shortcut",
         (true, 'V') => "plain-shortcut",
+        (true, 'P') => "pin-shortcut",
+        (true, 'H') => "history-shortcut",
         _ => return None,
     })
 }
@@ -169,7 +184,7 @@ impl Keys {
             };
             if !down {
                 swallow = self.swallowed.remove(&vk);
-            } else if self.held {
+            } else if self.held && !self.ignore_release {
                 self.other_key = true;
                 on_helper(|| dictate::stop(true));
             } else {
@@ -191,6 +206,14 @@ impl Keys {
 
     fn press_key(&mut self, vk: u32, repeat: bool) -> bool {
         let key = VIRTUAL_KEY(vk as u16);
+        // Esc cancels hands-free dictation.
+        if key == VK_ESCAPE && dictate::is_hands_free() {
+            self.swallowed.insert(vk);
+            if !repeat {
+                on_helper(|| dictate::stop(true));
+            }
+            return true;
+        }
         // Esc and Space belong to an open on-screen picker (area, window, colour or recording).
         if (key == VK_ESCAPE || key == VK_SPACE) && select::is_open() {
             self.swallowed.insert(vk);
@@ -215,13 +238,43 @@ impl Keys {
         let holding = mods.ctrl && mods.win;
         if holding && !self.held {
             self.held = true;
-            self.other_key = mods.shift || mods.alt || !self.down.is_empty();
+            let clean = !(mods.shift || mods.alt || !self.down.is_empty());
+            let now = now_ms();
+            // One tap finishes hands-free dictation; a second quick tap starts it.
+            if dictate::is_hands_free() {
+                self.ignore_release = true;
+                on_helper(|| {
+                    tap(MENU_MASK);
+                    dictate::stop(false);
+                });
+                return;
+            }
+            if clean && self.taps.pressed(now) {
+                self.ignore_release = true;
+                on_helper(|| {
+                    tap(MENU_MASK);
+                    dictate::start_hands_free();
+                });
+                return;
+            }
+            self.other_key = !clean;
+            self.down_at = now;
             self.press = self.press.wrapping_add(1);
             let press = self.press;
-            on_helper(move || after(HOLD_MS, move || hold_elapsed(press)));
+            on_helper(move || {
+                // Keeps a quick Ctrl+Win tap from opening Start.
+                if clean {
+                    tap(MENU_MASK);
+                }
+                after(HOLD_MS, move || hold_elapsed(press));
+            });
         } else if !holding && self.held {
             self.held = false;
+            if std::mem::take(&mut self.ignore_release) {
+                return;
+            }
             let cancel = self.other_key;
+            self.taps.released(self.down_at, now_ms(), !cancel);
             on_helper(move || dictate::stop(cancel));
         }
     }
@@ -342,6 +395,14 @@ mod tests {
             shortcut_event(u32::from(b'V'), CTRL_ALT_SHIFT),
             Some("plain-shortcut")
         );
+        assert_eq!(
+            shortcut_event(u32::from(b'P'), CTRL_ALT_SHIFT),
+            Some("pin-shortcut")
+        );
+        assert_eq!(
+            shortcut_event(u32::from(b'H'), CTRL_ALT_SHIFT),
+            Some("history-shortcut")
+        );
     }
 
     #[test]
@@ -350,6 +411,11 @@ mod tests {
             shortcut_event(u32::from(b'F'), CTRL_ALT_SHIFT),
             None,
             "style kit is macOS-only"
+        );
+        assert_eq!(
+            shortcut_event(u32::from(b'M'), CTRL_ALT_SHIFT),
+            None,
+            "Markdown copy is macOS-only"
         );
         assert_eq!(shortcut_event(u32::from(b'V'), CTRL_SHIFT), None);
         let with_win = Modifiers {

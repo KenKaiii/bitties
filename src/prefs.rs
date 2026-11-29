@@ -1,18 +1,36 @@
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::utilities::KeepAwakeMode;
 
 /// Switches for the capture and clipboard tools; all off until the user turns them on.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct Prefs {
     pub tidy_dictation: bool,
     pub clean_links: bool,
     pub gif_clips: bool,
+    pub clipboard_history: bool,
+    #[serde(deserialize_with = "lenient_mode")]
+    pub keep_awake_mode: KeepAwakeMode,
 }
 
 /// Wire names shared by the page and the helper's `pref <name> on|off` command.
-pub const NAMES: [&str; 3] = ["tidy-dictation", "clean-links", "gif-clips"];
+pub const NAMES: [&str; 4] = [
+    "tidy-dictation",
+    "clean-links",
+    "gif-clips",
+    "clipboard-history",
+];
+
+// A mode from a newer or hand-edited file falls back to the default instead of losing every pref.
+#[allow(clippy::unnecessary_wraps)]
+fn lenient_mode<'de, D: Deserializer<'de>>(deserializer: D) -> Result<KeepAwakeMode, D::Error> {
+    let id = String::deserialize(deserializer).unwrap_or_default();
+    Ok(KeepAwakeMode::from_id(&id).unwrap_or_default())
+}
 
 impl Prefs {
     pub fn path(data_dir: &Path) -> PathBuf {
@@ -45,6 +63,7 @@ impl Prefs {
             "tidy-dictation" => Some(self.tidy_dictation),
             "clean-links" => Some(self.clean_links),
             "gif-clips" => Some(self.gif_clips),
+            "clipboard-history" => Some(self.clipboard_history),
             _ => None,
         }
     }
@@ -55,6 +74,7 @@ impl Prefs {
             "tidy-dictation" => &mut self.tidy_dictation,
             "clean-links" => &mut self.clean_links,
             "gif-clips" => &mut self.gif_clips,
+            "clipboard-history" => &mut self.clipboard_history,
             _ => return false,
         };
         *slot = on;
@@ -72,13 +92,17 @@ impl Prefs {
             .collect()
     }
 
-    /// `{"tidy-dictation":false,...}` for `window.bitties.onPrefs`.
+    /// `{"tidy-dictation":false,...,"keep-awake-mode":"always"}` for `window.bitties.onPrefs`.
     pub fn to_page_json(self) -> serde_json::Value {
-        NAMES
+        let mut map = NAMES
             .iter()
             .map(|name| ((*name).to_string(), self.get(name).unwrap_or(false).into()))
-            .collect::<serde_json::Map<_, _>>()
-            .into()
+            .collect::<serde_json::Map<_, _>>();
+        map.insert(
+            "keep-awake-mode".to_string(),
+            self.keep_awake_mode.id().into(),
+        );
+        map.into()
     }
 }
 
@@ -95,6 +119,8 @@ mod tests {
             tidy_dictation: true,
             clean_links: false,
             gif_clips: true,
+            clipboard_history: true,
+            keep_awake_mode: KeepAwakeMode::Hour,
         };
         prefs.save(&path).unwrap();
         assert_eq!(Prefs::load(&path), prefs);
@@ -108,6 +134,20 @@ mod tests {
                 ..Prefs::default()
             }
         );
+        std::fs::write(
+            &path,
+            br#"{"gif_clips": true, "keep_awake_mode": "forever"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            Prefs::load(&path),
+            Prefs {
+                gif_clips: true,
+                ..Prefs::default()
+            },
+            "an unknown mode only resets the mode"
+        );
+        assert_eq!(Prefs::default().keep_awake_mode, KeepAwakeMode::Always);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -137,12 +177,19 @@ mod tests {
             [
                 "pref tidy-dictation off",
                 "pref clean-links on",
-                "pref gif-clips off"
+                "pref gif-clips off",
+                "pref clipboard-history off"
             ]
         );
         assert_eq!(
             prefs.to_page_json(),
-            serde_json::json!({ "tidy-dictation": false, "clean-links": true, "gif-clips": false })
+            serde_json::json!({
+                "tidy-dictation": false,
+                "clean-links": true,
+                "gif-clips": false,
+                "clipboard-history": false,
+                "keep-awake-mode": "always"
+            })
         );
     }
 }

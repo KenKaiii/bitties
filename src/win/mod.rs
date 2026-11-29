@@ -17,11 +17,13 @@ pub mod clipboard;
 mod colour;
 mod dictate;
 mod draw;
+mod history;
 mod ico;
 mod keyboard;
 mod manifest;
 mod model;
 mod overlay;
+mod pin;
 mod recorder;
 mod resample;
 pub mod select;
@@ -324,6 +326,9 @@ enum Command {
     SetLink(u32, String),
     PastePlain,
     PickColour,
+    Pin,
+    HistoryShow,
+    HistoryClose,
     Sound(audio::Sound),
     Perms,
     ModelDownload,
@@ -338,6 +343,9 @@ fn parse(line: &str) -> Option<Command> {
         "record-toggle" => Command::RecordToggle,
         "paste-plain" => Command::PastePlain,
         "pick-colour" => Command::PickColour,
+        "pin" => Command::Pin,
+        "history-show" => Command::HistoryShow,
+        "history-close" => Command::HistoryClose,
         "sound open" => Command::Sound(audio::Sound::Open),
         "sound soft" => Command::Sound(audio::Sound::Soft),
         "perms" => Command::Perms,
@@ -368,12 +376,16 @@ fn run(command: Command) {
         Command::Pref(name, on) => match name.as_str() {
             "gif-clips" => recorder::set_gif(on),
             "clean-links" => clipboard::watch_links(on),
+            "clipboard-history" => history::set_enabled(on),
             "tidy-dictation" => dictate::set_tidy(on),
             _ => {}
         },
         Command::SetLink(count, link) => clipboard::replace_link(count, &link),
         Command::PastePlain => clipboard::paste_plain(),
         Command::PickColour => colour::pick(),
+        Command::Pin => pin::show(),
+        Command::HistoryShow => history::show(),
+        Command::HistoryClose => history::close_popup(),
         Command::Sound(sound) => audio::play(sound),
         Command::Perms => emit_text("perms", &perms_json()),
         Command::ModelDownload => dictate::download(),
@@ -420,6 +432,12 @@ mod tests {
         assert_eq!(parse("set-link nope https://a"), None);
         assert_eq!(parse("sound soft"), Some(Command::Sound(Sound::Soft)));
         assert_eq!(parse("perms"), Some(Command::Perms));
+        assert_eq!(parse("pin"), Some(Command::Pin));
+        assert_eq!(parse("history-show"), Some(Command::HistoryShow));
+        assert_eq!(
+            parse("pref clipboard-history on"),
+            Some(Command::Pref("clipboard-history".to_string(), true))
+        );
         assert_eq!(parse("model-download"), Some(Command::ModelDownload));
         assert_eq!(parse("nudge-cursor"), None);
         assert_eq!(parse("garbage"), None);

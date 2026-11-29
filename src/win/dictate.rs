@@ -11,7 +11,9 @@ use transcribe_rs::onnx::Quantization;
 use transcribe_rs::onnx::parakeet::{ParakeetModel, ParakeetParams};
 
 use super::audio::{self, Capture, Recording, Sound};
-use super::{after, clipboard, emit, emit_done, emit_text, manifest, model, on_helper, overlay};
+use super::{
+    after, capture, clipboard, emit, emit_done, emit_text, manifest, model, on_helper, overlay,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -25,12 +27,26 @@ struct Dictation {
     phase: Phase,
     session: u32,
     capture: Option<Capture>,
+    // Started by a double tap: Ctrl+Win can be let go; one more tap finishes, Esc cancels.
+    hands_free: bool,
 }
 
 thread_local! {
     static STATE: RefCell<Dictation> = const {
-        RefCell::new(Dictation { phase: Phase::Idle, session: 0, capture: None })
+        RefCell::new(Dictation { phase: Phase::Idle, session: 0, capture: None, hands_free: false })
     };
+}
+
+/// Starting or listening hands-free; read by the keyboard hook on the same thread.
+pub fn is_hands_free() -> bool {
+    STATE.with(|state| {
+        let state = state.borrow();
+        state.hands_free && matches!(state.phase, Phase::Starting | Phase::Listening)
+    })
+}
+
+pub fn start_hands_free() {
+    begin(true);
 }
 
 static MODEL_DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -132,6 +148,10 @@ fn start_download(dir: PathBuf) {
 }
 
 pub fn start() {
+    begin(false);
+}
+
+fn begin(hands_free: bool) {
     let Some(dir) = MODEL_DIR.get() else { return };
     let session = STATE.with(|state| {
         let mut state = state.borrow_mut();
@@ -142,6 +162,7 @@ pub fn start() {
             return Some(None);
         }
         state.phase = Phase::Starting;
+        state.hands_free = hands_free;
         state.session = state.session.wrapping_add(1);
         Some(Some(state.session))
     });
@@ -171,7 +192,7 @@ fn started(session: u32, capture: Result<Capture, String>) {
             Ok(capture) => {
                 state.capture = Some(capture);
                 state.phase = Phase::Listening;
-                Some(Ok(()))
+                Some(Ok(state.hands_free))
             }
             Err(err) => {
                 state.phase = Phase::Idle;
@@ -185,7 +206,7 @@ fn started(session: u32, capture: Result<Capture, String>) {
             audio::play(Sound::Soft);
             emit_text("error", &err);
         }
-        Some(Ok(())) => {
+        Some(Ok(hands_free)) => {
             audio::play(Sound::Listen);
             // Mute once the start chirp has played, unless dictation already ended.
             after(audio::duration_ms(Sound::Listen), move || {
@@ -197,8 +218,19 @@ fn started(session: u32, capture: Result<Capture, String>) {
                     audio::mute_output();
                 }
             });
-            overlay::show_wave();
-            emit("listening");
+            overlay::show_wave(hands_free);
+            if hands_free {
+                emit_text("listening", "hands-free");
+                // Finishes by itself after 5 minutes, like recordings.
+                after(crate::handsfree::LIMIT_MS, move || {
+                    let still = STATE.with(|state| state.borrow().session == session);
+                    if still && is_hands_free() {
+                        stop(false);
+                    }
+                });
+            } else {
+                emit("listening");
+            }
         }
     }
 }
@@ -207,6 +239,7 @@ fn started(session: u32, capture: Result<Capture, String>) {
 pub fn stop(cancel: bool) {
     let taken = STATE.with(|state| {
         let mut state = state.borrow_mut();
+        state.hands_free = false;
         match state.phase {
             Phase::Starting => {
                 state.phase = Phase::Idle;
@@ -300,6 +333,11 @@ fn finish(session: u32, result: Result<String, String>, peak: f32) {
     if text.is_empty() {
         audio::play(Sound::Soft);
         emit_text("empty", &empty_reason(error, peak));
+        return;
+    }
+    if capture::attach_note(&text) {
+        overlay::show_copied_text("Shot + note copied");
+        emit_text("shot-note", &text);
         return;
     }
     audio::play(Sound::Done);

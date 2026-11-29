@@ -431,6 +431,8 @@ struct Wave {
     levels: [f32; 9],
     frame: u32,
     working: bool,
+    // Hands-free: a little lock at the end of the pill.
+    locked: bool,
 }
 
 struct Copied {
@@ -438,6 +440,7 @@ struct Copied {
     timer: Option<usize>,
     shown: u32,
     shown_at: Instant,
+    text: &'static str,
 }
 
 struct Scoop {
@@ -465,7 +468,7 @@ fn seconds() -> f32 {
     STARTED.with(Instant::elapsed).as_secs_f32()
 }
 
-pub fn show_wave() {
+pub fn show_wave(locked: bool) {
     WAVE.with(|wave| {
         let mut wave = wave.borrow_mut();
         if wave.is_none() {
@@ -475,11 +478,13 @@ pub fn show_wave() {
                 levels: [0.0; 9],
                 frame: 0,
                 working: false,
+                locked: false,
             });
         }
         let Some(wave) = wave.as_mut() else { return };
         wave.levels = [0.0; 9];
         wave.working = false;
+        wave.locked = locked;
         let _ = audio::take_level();
         if wave.timer.is_none() {
             wave.timer = Some(every(FRAME_MS, tick_wave));
@@ -525,7 +530,8 @@ fn tick_wave() {
             wave.levels[8] = level.max(previous * 0.6);
         }
         let scale = scale_at(cursor());
-        let (width, height) = (86.0 * scale, PILL_HEIGHT * scale);
+        let pill = if wave.locked { 102.0 } else { 86.0 };
+        let (width, height) = (pill * scale, PILL_HEIGHT * scale);
         let margin = MARGIN * scale;
         let mut canvas = Canvas::new(
             (width + margin * 2.0).ceil() as i32,
@@ -574,10 +580,47 @@ fn tick_wave() {
             );
             x += bar + 2.0 * scale;
         }
+        if wave.locked {
+            draw_lock(&mut canvas, x + 3.0 * scale, margin + height / 2.0, scale);
+        }
         let (px, py) = by_cursor(width, height, scale);
         wave.window
             .present_canvas(&canvas, (px - margin as i32, py - margin as i32), 1.0, &[]);
     });
+}
+
+// A small padlock whose body's top-left is at (`x`, `mid` - 1): hands-free, so Ctrl+Win can be let go.
+fn draw_lock(canvas: &mut Canvas, x: f32, mid: f32, scale: f32) {
+    let (width, height) = (9.0 * scale, 7.0 * scale);
+    let top = mid - 1.0 * scale;
+    canvas.fill(
+        (x, top, x + width, top + height),
+        |_, _| draw::INK,
+        0.75,
+        1.0,
+        draw::round_rect(x, top, width, height, 1.5 * scale),
+    );
+    // The shackle: the top half of a ring sitting on the body, with short legs down into it.
+    let centre = (x + width / 2.0, top - 1.5 * scale);
+    let (radius, line) = (2.5 * scale, 1.5 * scale);
+    canvas.fill(
+        (
+            centre.0 - radius - line,
+            centre.1 - radius - line,
+            centre.0 + radius + line,
+            top + 1.0,
+        ),
+        |_, _| draw::INK,
+        0.75,
+        1.0,
+        move |px, py| {
+            if py <= centre.1 {
+                ((px - centre.0).hypot(py - centre.1) - radius).abs() - line / 2.0
+            } else {
+                ((px - centre.0).abs() - radius).abs() - line / 2.0
+            }
+        },
+    );
 }
 
 const COPIED_TEXT: &str = "snap! it's on your clipboard";
@@ -599,6 +642,11 @@ pub fn show_copied() {
 }
 
 pub fn show_copied_pill() {
+    show_copied_text(COPIED_TEXT);
+}
+
+/// The copied pill with its own words (Point & Tell's "Shot + note copied").
+pub fn show_copied_text(text: &'static str) {
     audio::play(Sound::Copied);
     COPIED.with(|copied| {
         let mut copied = copied.borrow_mut();
@@ -608,6 +656,7 @@ pub fn show_copied_pill() {
                 timer: None,
                 shown: 0,
                 shown_at: Instant::now(),
+                text,
             });
         }
         let Some(copied) = copied.as_mut() else {
@@ -615,6 +664,7 @@ pub fn show_copied_pill() {
         };
         copied.shown = copied.shown.wrapping_add(1);
         copied.shown_at = Instant::now();
+        copied.text = text;
         if copied.timer.is_none() {
             copied.timer = Some(every(FRAME_MS, tick_copied));
         }
@@ -645,7 +695,7 @@ fn tick_copied() {
         }
         let scale = scale_at(cursor());
         let size = (13.0 * scale).round() as i32;
-        let (text_width, text_height) = measure(COPIED_TEXT, size);
+        let (text_width, text_height) = measure(copied.text, size);
         let icon = 22.0 * scale;
         let width = 6.0 * scale + icon + 6.0 * scale + text_width as f32 + 14.0 * scale;
         let height = PILL_HEIGHT * scale;
@@ -663,7 +713,7 @@ fn tick_copied() {
         };
         art.snap(&mut canvas, age > 0.35 && age < 0.65);
         let text = Text {
-            content: COPIED_TEXT.to_string(),
+            content: copied.text.to_string(),
             x: (art.x + icon + 6.0 * scale).round() as i32,
             y: (margin + (height - text_height as f32) / 2.0).round() as i32,
             size,

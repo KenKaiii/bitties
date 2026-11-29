@@ -1,6 +1,7 @@
 //! The Windows clipboard: text, images, files, the link watcher and paste as plain text.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
@@ -17,12 +18,15 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_V};
 use windows::core::PCWSTR;
 
 use super::audio::{self, Sound};
-use super::keyboard;
-use super::{after, emit, emit_text, helper_hwnd, wide};
+use super::{after, emit, emit_text, helper_hwnd, history, keyboard, wide};
 
 // Sequence number after Bitties' own latest write; the link watcher leaves those alone.
 static OWN_SEQUENCE: AtomicU32 = AtomicU32::new(0);
-static WATCHING: AtomicBool = AtomicBool::new(false);
+// Bitties' short-lived swaps (paste as plain text), which clipboard history skips.
+static TRANSIENT: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+static LINKS: AtomicBool = AtomicBool::new(false);
+static HISTORY: AtomicBool = AtomicBool::new(false);
+static LISTENING: AtomicBool = AtomicBool::new(false);
 const MAX_LINK: usize = 8192;
 const RESTORE_AFTER_MS: u32 = 500;
 const RELEASE_TIMEOUT_MS: u128 = 1000;
@@ -59,7 +63,7 @@ impl Drop for Open {
     }
 }
 
-fn sequence() -> u32 {
+pub(crate) fn sequence() -> u32 {
     // SAFETY: no arguments.
     unsafe { GetClipboardSequenceNumber() }
 }
@@ -109,6 +113,33 @@ fn utf16_bytes(text: &str) -> Vec<u8> {
 
 pub fn set_text(text: &str) -> Result<(), String> {
     write(&[(CF_UNICODETEXT.0.into(), utf16_bytes(text))])
+}
+
+fn write_transient(items: &[(u32, Vec<u8>)]) -> Result<(), String> {
+    write(items)?;
+    let mut transient = TRANSIENT.lock().unwrap_or_else(PoisonError::into_inner);
+    transient.push(sequence());
+    let extra = transient.len().saturating_sub(16);
+    transient.drain(..extra);
+    Ok(())
+}
+
+fn take_transient(count: u32) -> bool {
+    let mut transient = TRANSIENT.lock().unwrap_or_else(PoisonError::into_inner);
+    let found = transient.iter().position(|&seen| seen == count);
+    found.map(|at| transient.remove(at)).is_some()
+}
+
+/// A history item back on the clipboard: its text, its picture, or both.
+pub fn set_text_and_picture(text: Option<&str>, dib: Option<Vec<u8>>) -> Result<(), String> {
+    let mut items = Vec::new();
+    if let Some(text) = text {
+        items.push((CF_UNICODETEXT.0.into(), utf16_bytes(text)));
+    }
+    if let Some(dib) = dib {
+        items.push((CF_DIB.0.into(), dib));
+    }
+    write(&items)
 }
 
 /// Text kept out of Windows' clipboard history, cloud sync and clipboard watchers (Keys).
@@ -191,21 +222,20 @@ pub fn set_image(bgra: &[u8], width: i32, height: i32) -> Result<(), String> {
     ])
 }
 
-/// One clipboard item with the picture and its path: image-aware apps take the picture, terminals the path.
+/// One clipboard item with the picture and its path: image-aware apps take the picture, terminals
+/// the text (the path, plus a Point & Tell note).
 pub fn set_agent_shot(
     bgra: &[u8],
     width: i32,
     height: i32,
     png_bytes: Vec<u8>,
     path: &std::path::Path,
+    text: &str,
 ) -> Result<(), String> {
     write(&[
         (CF_DIB.0.into(), dib(bgra, width, height)),
         (format("PNG"), png_bytes),
-        (
-            CF_UNICODETEXT.0.into(),
-            utf16_bytes(&path.display().to_string()),
-        ),
+        (CF_UNICODETEXT.0.into(), utf16_bytes(text)),
         (CF_HDROP.0.into(), drop_files(&[path])),
     ])
 }
@@ -245,6 +275,27 @@ fn text_from(bytes: &[u8]) -> String {
 pub fn text() -> Option<String> {
     let _open = Open::new().ok()?;
     read(CF_UNICODETEXT.0.into()).map(|bytes| text_from(&bytes))
+}
+
+/// Text and picture of a fresh copy for clipboard history; file copies are left out.
+pub fn text_and_picture() -> Option<(Option<String>, Option<Vec<u8>>)> {
+    // SAFETY: a format query with no pointers.
+    if unsafe { IsClipboardFormatAvailable(CF_HDROP.0.into()) }.is_ok() {
+        return None;
+    }
+    let _open = Open::new().ok()?;
+    let text = read(CF_UNICODETEXT.0.into()).map(|bytes| text_from(&bytes));
+    Some((text, read(CF_DIB.0.into())))
+}
+
+/// The clipboard's picture as a packed DIB; Windows makes one from any bitmap copy.
+pub fn dib_image() -> Option<Vec<u8>> {
+    let _open = Open::new().ok()?;
+    read(CF_DIB.0.into())
+}
+
+pub fn set_dib(dib: Vec<u8>) -> Result<(), String> {
+    write(&[(CF_DIB.0.into(), dib)])
 }
 
 // Formats that aren't plain memory blocks (bitmaps, metafiles, palettes, owner display);
@@ -300,8 +351,20 @@ pub fn link_candidate(text: &str) -> Option<&str> {
 }
 
 pub fn watch_links(on: bool) {
+    LINKS.store(on, Ordering::Release);
+    listen();
+}
+
+pub fn watch_history(on: bool) {
+    HISTORY.store(on, Ordering::Release);
+    listen();
+}
+
+// The listener stays registered while "Clean copied links" or clipboard history is on.
+fn listen() {
     let Some(hwnd) = helper_hwnd() else { return };
-    if WATCHING.swap(on, Ordering::AcqRel) == on {
+    let on = LINKS.load(Ordering::Acquire) || HISTORY.load(Ordering::Acquire);
+    if LISTENING.swap(on, Ordering::AcqRel) == on {
         return;
     }
     // SAFETY: (un)registers the helper's own window for WM_CLIPBOARDUPDATE.
@@ -314,13 +377,16 @@ pub fn watch_links(on: bool) {
     }
 }
 
-/// `WM_CLIPBOARDUPDATE`: a fresh copy that's a single link goes to Rust's link cleaner.
+/// `WM_CLIPBOARDUPDATE`: fresh copies go to clipboard history, and a single link to Rust's link cleaner.
 pub fn on_update() {
-    if !WATCHING.load(Ordering::Acquire) {
+    let count = sequence();
+    if take_transient(count) || concealed() {
         return;
     }
-    let count = sequence();
-    if count == OWN_SEQUENCE.load(Ordering::Acquire) || concealed() {
+    if HISTORY.load(Ordering::Acquire) {
+        history::record(count);
+    }
+    if !LINKS.load(Ordering::Acquire) || count == OWN_SEQUENCE.load(Ordering::Acquire) {
         return;
     }
     let Some(text) = text() else { return };
@@ -332,6 +398,7 @@ pub fn on_update() {
 /// Skipped when something else was copied while Rust was cleaning.
 pub fn replace_link(count: u32, link: &str) {
     if sequence() == count {
+        history::forget(count);
         let _ = set_text(link);
     }
 }
@@ -357,7 +424,7 @@ pub fn paste_plain() {
         return;
     };
     let saved = snapshot();
-    if let Err(err) = set_text(&text) {
+    if let Err(err) = write_transient(&[(CF_UNICODETEXT.0.into(), utf16_bytes(&text))]) {
         emit_text("plain-error", &err);
         return;
     }
@@ -374,7 +441,7 @@ pub fn paste_plain() {
         after(RESTORE_AFTER_MS, move || {
             // Something new was copied meanwhile: that wins.
             if sequence() == ours && !saved.is_empty() {
-                let _ = write(&saved);
+                let _ = write_transient(&saved);
             }
         });
     });

@@ -17,9 +17,13 @@ type ScreenshotStatus =
 	| "clip-done"
 	| "colour-copied"
 	| "style-reading"
-	| "style-copied";
-type ClipboardEvent = "link-cleaned" | "plain-pasted" | "plain-error";
-type Prefs = Record<string, boolean>;
+	| "style-copied"
+	| "pin-empty"
+	| "shot-note"
+	| "markdown-reading"
+	| "markdown-copied";
+type ClipboardEvent = "link-cleaned" | "plain-pasted" | "plain-error" | "history-pasted";
+type Prefs = Record<string, boolean | string>;
 interface StyleKit {
 	host: string;
 	fonts: { family: string; weights: string[]; sizes: string[] }[];
@@ -34,8 +38,9 @@ type DictationEvent =
 	| "done"
 	| "empty"
 	| "cancelled"
-	| "error";
-type UtilityStates = Record<string, boolean | null>;
+	| "error"
+	| "shot-note";
+type UtilityStates = Record<string, boolean | number | null>;
 type Tone = "neutral" | "success" | "error";
 
 interface BittiesHandlers extends CleanHandlers, KeysHandlers, SetupHandlers {
@@ -148,8 +153,10 @@ function toolShortcut(event: KeyboardEvent): string | null {
 		Digit4: "agent",
 		Digit5: "record",
 		KeyC: "colour",
-		// The page style kit is macOS-only.
-		...(isWindows ? {} : { KeyF: "style" }),
+		KeyP: "pin",
+		KeyH: "history",
+		// The page style kit and Markdown copy are macOS-only.
+		...(isWindows ? {} : { KeyF: "style", KeyM: "markdown" }),
 	};
 	return tools[event.code] ?? null;
 }
@@ -237,6 +244,11 @@ function setupScreenshot(): BittiesHandlers["onScreenshot"] {
 		else if (state === "style-reading") show("Reading the page's styles…");
 		else if (state === "style-copied")
 			copied(`Copied ${message || "the page"}'s fonts and colours as CSS variables.`);
+		else if (state === "pin-empty") show(message || "Copy an image first.");
+		else if (state === "markdown-reading") show("Reading the page…");
+		else if (state === "markdown-copied") copied(`Copied ${message || "the page"} as Markdown.`);
+		else if (state === "shot-note")
+			copied("Copied the shot and your note. Paste both into Claude Code or Codex.");
 		else if (state === "cancelled") show("Cancelled.");
 		else {
 			show(message || "Something went wrong.", "error");
@@ -250,7 +262,33 @@ function setupUtilities() {
 	const status = document.getElementById("utilities-status");
 	const sleepButton = document.getElementById("sleep-display") as HTMLButtonElement | null;
 	const switches = Array.from(document.querySelectorAll<HTMLInputElement>("[data-utility]"));
+	const awakeMode = document.getElementById("keep-awake-mode") as HTMLSelectElement | null;
+	const awakeDesc = document.getElementById("keep-awake-desc");
 	const show = status ? statusLine(status) : () => {};
+	let awakeUntil: number | null = null;
+	// Share-safe holds Keep awake's length until it ends.
+	let shareSafeOn = false;
+	// "Until 14:30" while a timed Keep awake runs; otherwise what the chosen length means.
+	const describeAwake = () => {
+		if (!awakeDesc) return;
+		const time = (ms: number) =>
+			new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+		awakeDesc.textContent =
+			awakeUntil !== null
+				? `Until ${time(awakeUntil)}`
+				: awakeMode?.value === "agents"
+					? "While an agent is busy"
+					: awakeMode?.value === "always"
+						? "While Bitties is open"
+						: "Turns itself off";
+	};
+	awakeMode?.addEventListener("change", () => {
+		show("");
+		describeAwake();
+		if (!sendToHost({ action: "keep-awake-mode", id: awakeMode.value })) {
+			show("Can't reach the app. Try restarting Bitties.", "error");
+		}
+	});
 	// Flip's knob slides over while any switch is on.
 	const syncFlip = () => {
 		const on = switches.some((input) => input.checked);
@@ -289,25 +327,45 @@ function setupUtilities() {
 		if (panel && !panel.hidden) refresh();
 	});
 
+	// The saved length comes with the prefs.
+	const onPrefs = (prefs: Prefs) => {
+		const mode = prefs["keep-awake-mode"];
+		if (!awakeMode || typeof mode !== "string") return;
+		awakeMode.value = mode;
+		awakeMode.disabled = shareSafeOn;
+		describeAwake();
+	};
+
 	const handlers: Pick<BittiesHandlers, "onUtilities" | "onUtilityError" | "onClipboard"> = {
 		onClipboard(event, text) {
 			if (event === "link-cleaned") show(`Cleaned a copied link: ${preview(text, 60)}`, "success");
 			else if (event === "plain-pasted") show("Pasted as plain text.", "success");
+			else if (event === "history-pasted") show("Pasted from clipboard history.", "success");
 			else show(text || "Couldn't paste as plain text.", "error");
 		},
 		onUtilities(states) {
+			// Share-safe owns the other switches while it's on, so it can put them back as they were.
+			const shareSafe = states["share-safe"] === true;
+			shareSafeOn = shareSafe;
 			for (const input of switches) {
-				const value = states[input.getAttribute("data-utility") ?? ""];
-				input.disabled = value === null || value === undefined;
+				const id = input.getAttribute("data-utility") ?? "";
+				const value = states[id];
+				input.disabled = typeof value !== "boolean" || (shareSafe && id !== "share-safe");
 				if (typeof value === "boolean") input.checked = value;
 			}
+			if (awakeMode) awakeMode.disabled = shareSafe;
+			const note = document.getElementById("share-safe-note");
+			if (note) note.hidden = !shareSafe;
+			const until = states["keep-awake-until"];
+			awakeUntil = typeof until === "number" ? until : null;
+			describeAwake();
 			syncFlip();
 		},
 		onUtilityError(_id, message) {
 			show(message || words.utilityError, "error");
 		},
 	};
-	return { refresh, handlers };
+	return { refresh, handlers, onPrefs };
 }
 
 function setupDictation(): BittiesHandlers["onDictation"] {
@@ -329,13 +387,20 @@ function setupDictation(): BittiesHandlers["onDictation"] {
 		setStage(event);
 		if (event === "ready" || event === "cancelled") show(ready);
 		else if (event === "preparing") show(text || words.model);
-		else if (event === "listening") show(`Listening… let go of ${words.hold} to paste.`);
+		else if (event === "listening")
+			show(
+				text === "hands-free"
+					? `Hands-free: tap ${words.hold} to finish, Esc to cancel.`
+					: `Listening… let go of ${words.hold} to paste.`,
+			);
 		else if (event === "transcribing") show("Turning speech into text…");
 		else if (event === "empty")
 			show(text || `Didn't catch anything. Hold ${words.hold} and try again.`);
 		else if (event === "error") {
 			show(text || "Dictation isn't working.", "error");
 			if (help) help.open = true;
+		} else if (event === "shot-note") {
+			show(`Shot + note copied. Paste both with ${words.paste}.`, "success");
 		} else if (event === "done") {
 			show(
 				pasted ? "Pasted and copied to your clipboard." : words.notPasted,
@@ -482,6 +547,7 @@ const clean = setupClean(sendToHost, react);
 const keys = setupKeys(sendToHost, react);
 const onScreenshot = setupScreenshot();
 const onDictation = setupDictation();
+const onPrefSwitches = setupPrefs();
 // Setup's Try it step watches the same dictation and screenshot events as the tabs.
 let onboarding: ReturnType<typeof setupOnboarding> | null = null;
 window.bitties = {
@@ -497,7 +563,10 @@ window.bitties = {
 	onPerms: () => {},
 	onModel: () => {},
 	onKeysHeld: setupKeycaps(),
-	onPrefs: setupPrefs(),
+	onPrefs(prefs) {
+		onPrefSwitches(prefs);
+		utilities.onPrefs(prefs);
+	},
 	onStyleKit: setupStyleKit(),
 	onTidyUnavailable: setupTidyNote(),
 	...utilities.handlers,

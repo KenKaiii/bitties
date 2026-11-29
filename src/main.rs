@@ -8,8 +8,12 @@ use std::time::Duration;
 
 mod clean;
 mod dictation;
+// Windows' keyboard hook uses it; the Swift helper has its own copy of the same rule.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod handsfree;
 mod keys;
 mod links;
+mod pagemd;
 mod prefs;
 mod screenshot;
 mod setup;
@@ -58,16 +62,22 @@ enum Tool {
     Colour,
     Style,
     Plain,
+    Pin,
+    History,
+    Markdown,
 }
 
 impl Tool {
-    const ALL: [Tool; 6] = [
+    const ALL: [Tool; 9] = [
         Tool::Text,
         Tool::Agent,
         Tool::Record,
         Tool::Colour,
         Tool::Style,
         Tool::Plain,
+        Tool::Pin,
+        Tool::History,
+        Tool::Markdown,
     ];
 
     // Electrobun follows Electron's accelerator names, where ⌥ is `Alt`.
@@ -79,6 +89,9 @@ impl Tool {
             Tool::Colour => "CommandOrControl+Alt+Shift+C",
             Tool::Style => "CommandOrControl+Alt+Shift+F",
             Tool::Plain => "CommandOrControl+Alt+Shift+V",
+            Tool::Pin => "CommandOrControl+Alt+Shift+P",
+            Tool::History => "CommandOrControl+Alt+Shift+H",
+            Tool::Markdown => "CommandOrControl+Alt+Shift+M",
         }
     }
 
@@ -91,6 +104,9 @@ impl Tool {
             Tool::Colour => "colour",
             Tool::Style => "style",
             Tool::Plain => "plain",
+            Tool::Pin => "pin",
+            Tool::History => "history",
+            Tool::Markdown => "markdown",
         }
     }
 
@@ -104,9 +120,9 @@ impl Tool {
             .find(|tool| tool.accelerator() == accelerator)
     }
 
-    // The style kit reads browser pages through Apple Events, so it's macOS-only.
+    // The style kit and Markdown copy read browser pages through Apple Events, so they're macOS-only.
     fn available(self) -> bool {
-        cfg!(not(windows)) || self != Tool::Style
+        cfg!(not(windows)) || !matches!(self, Tool::Style | Tool::Markdown)
     }
 
     fn from_helper_event(kind: &str) -> Option<Tool> {
@@ -123,7 +139,7 @@ const PERM_KINDS: [&str; 4] = ["mic", "accessibility", "input", "screen"];
 
 // The swallowing tap, the global shortcut and the page can each see one press; it runs once.
 const TOOL_DEBOUNCE_MS: u64 = 400;
-static TOOL_LAST_MS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+static TOOL_LAST_MS: [AtomicU64; Tool::ALL.len()] = [const { AtomicU64::new(0) }; Tool::ALL.len()];
 
 struct AppState {
     core: &'static Core,
@@ -165,6 +181,7 @@ static MAIN_WINDOW_ID: OnceLock<u32> = OnceLock::new();
 static TRAY_ID: OnceLock<u32> = OnceLock::new();
 static SCREENSHOT_RUNNING: AtomicBool = AtomicBool::new(false);
 static STYLE_RUNNING: AtomicBool = AtomicBool::new(false);
+static MARKDOWN_RUNNING: AtomicBool = AtomicBool::new(false);
 // Latest page style kit and tidy-up problem, replayed when the page (re)loads.
 static LAST_STYLE_JS: Mutex<Option<String>> = Mutex::new(None);
 static LAST_TIDY_JS: Mutex<Option<String>> = Mutex::new(None);
@@ -179,6 +196,8 @@ static PREFS: Mutex<prefs::Prefs> = Mutex::new(prefs::Prefs {
     tidy_dictation: false,
     clean_links: false,
     gif_clips: false,
+    clipboard_history: false,
+    keep_awake_mode: utilities::KeepAwakeMode::Always,
 });
 
 fn main() {
@@ -332,7 +351,14 @@ fn lock_prefs() -> std::sync::MutexGuard<'static, prefs::Prefs> {
 }
 
 fn load_saved_state(data_dir: &Path) {
-    *lock_prefs() = prefs::Prefs::load(&prefs::Prefs::path(data_dir));
+    let prefs = prefs::Prefs::load(&prefs::Prefs::path(data_dir));
+    *lock_prefs() = prefs;
+    // Nothing is running yet, so this only picks the mode the switch will use.
+    let _ = utilities::set_keep_awake_mode(prefs.keep_awake_mode);
+    // A timed Keep awake turns itself off; the page follows.
+    utilities::on_keep_awake_end(|| {
+        thread::spawn(send_utility_states);
+    });
     *lock_setup() = setup::Setup::load(&setup::Setup::path(data_dir));
 }
 
@@ -372,23 +398,44 @@ fn send_prefs() {
     eval_in_ui(&format!("window.bitties?.onPrefs({json});"));
 }
 
-// Saves the switch, tells the helper, and echoes the saved state back to the page.
-fn set_pref(name: &str, on: bool) {
+// Applies `change` and saves; false when it changed nothing worth saving.
+fn save_prefs(change: impl FnOnce(&mut prefs::Prefs) -> bool) -> bool {
     let Some(state) = APP_STATE.get() else {
-        return;
+        return false;
     };
     let saved = {
         let mut prefs = lock_prefs();
-        if !prefs.set(name, on) {
-            return;
+        if !change(&mut prefs) {
+            return false;
         }
         prefs.save(&prefs::Prefs::path(&state.data_dir))
     };
     if let Err(err) = saved {
         eprintln!("[bitties] could not save prefs: {err}");
     }
+    true
+}
+
+// Saves the switch, tells the helper, and echoes the saved state back to the page.
+fn set_pref(name: &str, on: bool) {
+    if !save_prefs(|prefs| prefs.set(name, on)) {
+        return;
+    }
     dictation::send(&format!("pref {name} {}", if on { "on" } else { "off" }));
     send_prefs();
+}
+
+// A running Keep awake switches to the new mode straight away.
+fn set_keep_awake_mode(mode: utilities::KeepAwakeMode) {
+    save_prefs(|prefs| {
+        prefs.keep_awake_mode = mode;
+        true
+    });
+    if let Err(err) = utilities::set_keep_awake_mode(mode) {
+        send_utility_error(Toggle::KeepAwake.id(), &err);
+    }
+    send_prefs();
+    send_utility_states();
 }
 
 fn on_dictation_event(event: &dictation::Event) {
@@ -405,7 +452,10 @@ fn on_dictation_event(event: &dictation::Event) {
         *LAST_TIDY_JS.lock().unwrap_or_else(PoisonError::into_inner) = Some(js);
         return;
     }
-    if matches!(event.kind.as_str(), "plain-pasted" | "plain-error") {
+    if matches!(
+        event.kind.as_str(),
+        "plain-pasted" | "plain-error" | "history-pasted"
+    ) {
         eval_in_ui(&clipboard_js(&event.kind, &event.text));
         return;
     }
@@ -415,6 +465,14 @@ fn on_dictation_event(event: &dictation::Event) {
     }
     if let Some(status) = capture_status(&event.kind) {
         notify_ui(status, &event.text);
+        // Point & Tell ends a dictation too, so the Dictation tab moves on from "Turning speech into text".
+        if event.kind == "shot-note" {
+            let js = dictation_js(event);
+            eval_in_ui(&js);
+            *LAST_DICTATION_JS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(js);
+        }
         return;
     }
     if event.kind == "screenshot-shortcut" {
@@ -479,6 +537,8 @@ fn capture_status(kind: &str) -> Option<&'static str> {
         "recording" => "recording",
         "clip-done" => "clip-done",
         "capture-error" => "error",
+        "pin-empty" => "pin-empty",
+        "shot-note" => "shot-note",
         _ => return None,
     })
 }
@@ -711,6 +771,9 @@ fn run_tool(tool: Tool) {
         Tool::Colour => dictation::send("pick-colour"),
         Tool::Style => start_style_kit(),
         Tool::Plain => dictation::send("paste-plain"),
+        Tool::Pin => dictation::send("pin"),
+        Tool::History => dictation::send("history-show"),
+        Tool::Markdown => start_markdown(),
     }
 }
 
@@ -768,6 +831,15 @@ extern "C" fn webview_event_bridge(_webview_id: u32, message: *const c_char) {
         }
         "utilities-refresh" => {
             thread::spawn(send_utility_states);
+        }
+        "keep-awake-mode" => {
+            if let Some(mode) = message
+                .id
+                .as_deref()
+                .and_then(utilities::KeepAwakeMode::from_id)
+            {
+                thread::spawn(move || set_keep_awake_mode(mode));
+            }
         }
         "utility-set" => {
             let toggle = message.id.as_deref().and_then(Toggle::from_id);
@@ -870,7 +942,14 @@ fn send_utility_states() {
             (toggle.id(), state.ok())
         })
         .collect();
-    eval_in_ui(&utility_states_js(&states));
+    let until = utilities::keep_awake_until().and_then(|until| {
+        let ms = until
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_millis();
+        u64::try_from(ms).ok()
+    });
+    eval_in_ui(&utility_states_js(&states, until));
 }
 
 fn send_utility_error(id: &str, err: &str) {
@@ -882,14 +961,17 @@ fn send_utility_error(id: &str, err: &str) {
     ));
 }
 
-fn utility_states_js(states: &[(&str, Option<bool>)]) -> String {
-    let fields: Vec<String> = states
+// Switch states, plus when a timed Keep awake ends (ms since the epoch) as `keep-awake-until`.
+fn utility_states_js(states: &[(&str, Option<bool>)], keep_awake_until: Option<u64>) -> String {
+    let mut fields: Vec<String> = states
         .iter()
         .map(|(id, state)| {
             let value = state.map_or("null", |on| if on { "true" } else { "false" });
             format!("{}:{value}", electrobun::json_string_literal(id))
         })
         .collect();
+    let until = keep_awake_until.map_or_else(|| "null".to_string(), |ms| ms.to_string());
+    fields.push(format!("\"keep-awake-until\":{until}"));
     format!("window.bitties?.onUtilities({{{}}});", fields.join(","))
 }
 
@@ -963,6 +1045,30 @@ fn start_style_kit() {
                 eval_in_ui(&js);
                 *LAST_STYLE_JS.lock().unwrap_or_else(PoisonError::into_inner) = Some(js);
                 notify_ui("style-copied", &kit.host);
+            }
+            Err(err) => {
+                dictation::send("sound soft");
+                notify_ui("error", &err);
+            }
+        }
+    });
+}
+
+fn start_markdown() {
+    if MARKDOWN_RUNNING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    notify_ui("markdown-reading", "");
+    thread::spawn(|| {
+        let result = pagemd::read_front_page().and_then(|page| {
+            copy_text(&page.markdown)?;
+            Ok(page)
+        });
+        MARKDOWN_RUNNING.store(false, Ordering::Release);
+        match result {
+            Ok(page) => {
+                dictation::send("show-copied");
+                notify_ui("markdown-copied", &page.host);
             }
             Err(err) => {
                 dictation::send("sound soft");
@@ -1129,6 +1235,7 @@ fn shut_down() {
             let _ = state.core.remove_tray(tray_id);
         }
         let _ = state.core.unregister_all_global_shortcuts();
+        utilities::end_share_safe();
         utilities::stop_keep_awake();
         dictation::stop();
         let _ = state.core.stop_event_loop();
@@ -1195,11 +1302,11 @@ mod tests {
     }
 
     #[test]
-    fn only_the_style_kit_is_platform_specific() {
+    fn only_the_browser_page_tools_are_platform_specific() {
         for tool in Tool::ALL {
             assert_eq!(
                 tool.available(),
-                cfg!(not(windows)) || tool != Tool::Style,
+                cfg!(not(windows)) || !matches!(tool, Tool::Style | Tool::Markdown),
                 "{tool:?}"
             );
         }
@@ -1229,6 +1336,8 @@ mod tests {
             Some("record-selecting")
         );
         assert_eq!(super::capture_status("record-cancelled"), Some("cancelled"));
+        assert_eq!(super::capture_status("pin-empty"), Some("pin-empty"));
+        assert_eq!(super::capture_status("shot-note"), Some("shot-note"));
         assert_eq!(super::capture_status("done"), None, "dictation stays put");
     }
 
@@ -1464,8 +1573,12 @@ mod tests {
     #[test]
     fn utility_states_become_a_js_object() {
         assert_eq!(
-            utility_states_js(&[("keep-awake", Some(true)), ("dark-mode", None)]),
-            r#"window.bitties?.onUtilities({"keep-awake":true,"dark-mode":null});"#
+            utility_states_js(&[("keep-awake", Some(true)), ("dark-mode", None)], None),
+            r#"window.bitties?.onUtilities({"keep-awake":true,"dark-mode":null,"keep-awake-until":null});"#
+        );
+        assert_eq!(
+            utility_states_js(&[("keep-awake", Some(true))], Some(1_800_000)),
+            r#"window.bitties?.onUtilities({"keep-awake":true,"keep-awake-until":1800000});"#
         );
     }
 
