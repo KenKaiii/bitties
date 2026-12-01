@@ -43,6 +43,7 @@ let fourKeyCode: Int64 = 21
 let fiveKeyCode: Int64 = 23
 let twoKeyCode: Int64 = 19
 let escapeKeyCode: Int64 = 53
+let spaceKeyCode: Int64 = 49
 // Ignore quick taps and fn+key combos (fn+arrows etc.) so audio isn't muted for them.
 let holdDelay: TimeInterval = 0.2
 // Hands-free: a second fn tap this soon after a quick one starts dictation without holding;
@@ -1147,6 +1148,8 @@ final class ShortcutTap {
         Combo(keyCode: 35, modifiers: all, event: "pin-shortcut"),
         Combo(keyCode: 4, modifiers: all, event: "history-shortcut"),
         Combo(keyCode: 46, modifiers: all, event: "markdown-shortcut"),
+        // ⌥Space, the launcher; it no longer types a non-breaking space.
+        Combo(keyCode: 49, modifiers: [.maskAlternate], event: "launcher-shortcut"),
     ]
 
     private let keycaps: FunctionKeyWatcher
@@ -1155,6 +1158,8 @@ final class ShortcutTap {
     private var swallowed = Set<Int64>()
     // Esc while an on-screen selection is open; true when it was used.
     var onEscape: () -> Bool = { false }
+    // A plain Space while a picker is open; true when it was used, so the app in front never gets it.
+    var onSpace: (_ isRepeat: Bool) -> Bool = { _ in false }
 
     init(keycaps: FunctionKeyWatcher) {
         self.keycaps = keycaps
@@ -1208,6 +1213,19 @@ final class ShortcutTap {
             return true
         }
         let modifiers = event.flags.intersection([.maskCommand, .maskShift, .maskControl, .maskAlternate])
+        if keyCode == spaceKeyCode, modifiers.isEmpty, onSpace(event.getIntegerValueField(.keyboardEventAutorepeat) != 0) {
+            swallowed.insert(keyCode)
+            return true
+        }
+        // ⌃⌥ window snapping only while its switch is on, so other window managers keep these keys.
+        if Snap.enabled, modifiers == [.maskControl, .maskAlternate], let action = Snap.action(keyCode: keyCode) {
+            swallowed.insert(keyCode)
+            if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
+                // Off the tap's callback: a slow app mustn't get the tap disabled for timing out.
+                DispatchQueue.main.async { Snap.perform(action) }
+            }
+            return true
+        }
         guard let combo = Self.combos.first(where: { $0.keyCode == keyCode && $0.modifiers == modifiers }) else {
             return false
         }
@@ -1227,10 +1245,13 @@ let copiedOverlay = CopiedOverlay()
 let captureTracker = CaptureTracker()
 let scoopOverlay = ScoopOverlay()
 let recorder = Recorder()
-let linkWatcher = LinkWatcher()
+let copyWatcher = CopyWatcher()
+let mixer = Mixer()
 let clipboardHistory = ClipboardHistory()
 let historyPanel = HistoryPanel(history: clipboardHistory)
-shortcutTap.onEscape = { recorder.cancelSelection() || dictation.cancelHandsFree() }
+let launcherPanel = LauncherPanel()
+shortcutTap.onEscape = { Picker.cancelCurrent() || Loupe.cancelCurrent() || dictation.cancelHandsFree() }
+shortcutTap.onSpace = { Picker.switchCurrent(isRepeat: $0) }
 
 func showCopied() {
     guard let shot = captureTracker.finish(), scoopOverlay.play(shot) else {
@@ -1249,10 +1270,14 @@ shortcutTap.installWhenAllowed()
 func setPref(_ name: String, _ on: Bool) {
     switch name {
     case "gif-clips": recorder.gif = on
-    case "clean-links": linkWatcher.enabled = on
+    case "clean-links": copyWatcher.links = on
+    case "shrink-images":
+        copyWatcher.images = on
+        Shrink.enabled = on
     case "clipboard-history":
         clipboardHistory.enabled = on
         if !on { historyPanel.close() }
+    case "window-snap": Snap.enabled = on
     case "tidy-dictation":
         Tidy.enabled = on
         if on { Tidy.checkAvailability() }
@@ -1300,18 +1325,59 @@ Thread.detachNewThread {
             let parts = line.split(separator: " ", maxSplits: 2)
             if parts.count == 3, let count = Int(parts[1]) {
                 let link = String(parts[2])
-                DispatchQueue.main.async { linkWatcher.replace(changeCount: count, with: link) }
+                DispatchQueue.main.async { copyWatcher.replace(changeCount: count, with: link) }
+            }
+        } else if line.hasPrefix("shrink-image ") {
+            // `shrink-image <count> <width> <height> <jpeg|png>`, Rust's answer to `image-copied`.
+            let parts = line.split(separator: " ")
+            if parts.count == 5, let count = Int(parts[1]), let width = Int(parts[2]), let height = Int(parts[3]),
+               width > 0, height > 0, parts[4] == "jpeg" || parts[4] == "png" {
+                let jpeg = parts[4] == "jpeg"
+                DispatchQueue.main.async { Shrink.apply(changeCount: count, width: width, height: height, jpeg: jpeg) }
+            }
+        } else if line.hasPrefix("convert ") {
+            // `convert <id> <input>\t<output>`; Rust keeps tabs and newlines out of both paths.
+            let rest = line.dropFirst(8)
+            if let space = rest.firstIndex(of: " ") {
+                let paths = rest[rest.index(after: space)...].split(separator: "\t", maxSplits: 1)
+                let id = String(rest[..<space])
+                if paths.count == 2 {
+                    let (input, output) = (String(paths[0]), String(paths[1]))
+                    DispatchQueue.main.async { Convert.start(id: id, input: input, output: output) }
+                }
+            }
+        } else if line == "mixer-list" {
+            DispatchQueue.main.async { mixer.list() }
+        } else if line.hasPrefix("mixer-set ") {
+            // `mixer-set <level> <app>`; app ids may hold spaces, so the id goes last.
+            let parts = line.split(separator: " ", maxSplits: 2)
+            if parts.count == 3, let level = Float(parts[1]) {
+                let app = String(parts[2])
+                DispatchQueue.main.async { mixer.set(app: app, level: level) }
             }
         } else if line == "paste-plain" {
             DispatchQueue.main.async { PlainPaste.paste() }
+        } else if line.hasPrefix("pick ") {
+            let kind = String(line.dropFirst(5))
+            DispatchQueue.main.async { Picker.pickForShot(kind) }
         } else if line == "pick-colour" {
-            DispatchQueue.main.async { Capture.pickColour() }
+            DispatchQueue.main.async { Loupe.pick() }
         } else if line == "pin" {
             DispatchQueue.main.async { Pins.show() }
         } else if line == "history-show" {
             DispatchQueue.main.async { historyPanel.show() }
         } else if line == "history-close" {
             DispatchQueue.main.async { historyPanel.close() }
+        } else if line == "launcher-show" {
+            DispatchQueue.main.async { launcherPanel.toggle() }
+        } else if line.hasPrefix("launcher-state ") {
+            // `launcher-state <id> <on|off>`, so switch rows show On or Off.
+            let parts = line.split(separator: " ")
+            if parts.count == 3 {
+                let id = String(parts[1])
+                let on = parts[2] == "on"
+                DispatchQueue.main.async { launcherPanel.setState(id, on: on) }
+            }
         } else if line == "sound open" {
             DispatchQueue.main.async { Sfx.shared.play(.open) }
         } else if line == "sound soft" {
@@ -1335,6 +1401,7 @@ Thread.detachNewThread {
         }
     }
     DispatchQueue.main.async {
+        mixer.stopAll()
         dictation.shutdown()
         exit(0)
     }

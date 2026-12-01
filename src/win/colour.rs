@@ -7,9 +7,9 @@ use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Gdi::HDC;
 
 use super::audio::{self, Sound};
-use super::draw;
-use super::overlay::{self, Text};
-use super::select::{self, Frozen, Mouse, Reply, Tool, inflate, outline};
+use super::overlay;
+use super::select::{self, Frozen, Mouse, Reply, Tool, edge_pad, inflate, tag_margin};
+use super::sketch::{self, Cursor};
 use super::{clipboard, emit_text, on_helper};
 
 // Odd, so one pixel sits in the middle.
@@ -25,22 +25,30 @@ struct Loupe {
     at: POINT,
     picked: bool,
     zoom: i32,
-    label: i32,
+    scale: f32,
 }
 
 impl Loupe {
-    // The magnified square and the hex label under it, beside the cursor and kept on screen.
+    fn font(&self) -> i32 {
+        (13.0 * self.scale).round() as i32
+    }
+
+    // The magnified square and the hex tag under it, up and right of the pointer so the
+    // eyedropper never covers them, flipped to stay on screen.
     fn frame(&self) -> (RECT, RECT) {
         let size = CELLS * self.zoom;
-        let gap = self.zoom * 3;
-        let total = size + self.label;
-        let mut left = self.at.x + gap;
-        let mut top = self.at.y + gap;
+        let (text_width, text_height) = overlay::measure("#000000", self.font());
+        let tag_width = text_width + (24.0 * self.scale) as i32;
+        let tag_height = text_height + (10.0 * self.scale) as i32;
+        let gap = (8.0 * self.scale) as i32;
+        let total = size + gap + tag_height;
+        let mut left = self.at.x + (26.0 * self.scale) as i32;
+        let mut top = self.at.y - (22.0 * self.scale) as i32 - total;
         if left + size > self.screen.right {
-            left = self.at.x - gap - size;
+            left = self.at.x - (26.0 * self.scale) as i32 - size;
         }
-        if top + total > self.screen.bottom {
-            top = self.at.y - gap - total;
+        if top < self.screen.top {
+            top = self.at.y + (30.0 * self.scale) as i32;
         }
         let lens = RECT {
             left,
@@ -48,31 +56,44 @@ impl Loupe {
             right: left + size,
             bottom: top + size,
         };
-        let label = RECT {
-            left,
-            top: top + size,
-            right: left + size,
-            bottom: top + total,
+        let tag_left = left + (size - tag_width) / 2;
+        let tag = RECT {
+            left: tag_left,
+            top: lens.bottom + gap,
+            right: tag_left + tag_width,
+            bottom: lens.bottom + gap + tag_height,
         };
-        (lens, label)
+        (lens, tag)
     }
 
     fn area(&self) -> RECT {
-        let (lens, label) = self.frame();
+        let (lens, tag) = self.frame();
+        let pad = edge_pad(self.scale).max(tag_margin(self.scale));
         inflate(
             RECT {
-                bottom: label.bottom,
+                left: lens.left.min(tag.left),
+                right: lens.right.max(tag.right),
+                bottom: tag.bottom,
                 ..lens
             },
-            4,
+            pad,
         )
     }
+}
+
+fn floats(rect: RECT) -> (f32, f32, f32, f32) {
+    (
+        rect.left as f32,
+        rect.top as f32,
+        (rect.right - rect.left) as f32,
+        (rect.bottom - rect.top) as f32,
+    )
 }
 
 impl Tool for Loupe {
     fn paint(&mut self, frozen: &Frozen, dc: HDC, clip: RECT) {
         frozen.paint_screen(dc, clip, false);
-        let (lens, label) = self.frame();
+        let (lens, tag) = self.frame();
         let half = CELLS / 2;
         let source = RECT {
             left: self.at.x - half,
@@ -81,29 +102,17 @@ impl Tool for Loupe {
             bottom: self.at.y + half + 1,
         };
         frozen.paint_zoomed(dc, source, lens);
-        outline(frozen, dc, lens, 2);
         let centre = RECT {
             left: lens.left + half * self.zoom,
             top: lens.top + half * self.zoom,
             right: lens.left + (half + 1) * self.zoom,
             bottom: lens.top + (half + 1) * self.zoom,
         };
-        outline(frozen, dc, centre, 1);
-        select::fill(frozen, dc, label, draw::TOP);
+        let mut strokes = sketch::frame(floats(lens), self.scale);
+        strokes.extend(sketch::mark(floats(inflate(centre, 1)), self.scale));
+        select::paint_strokes(frozen, dc, &strokes, inflate(lens, edge_pad(self.scale)));
         if let Some(pixel) = frozen.pixel(self.at.x, self.at.y) {
-            let text = hex(pixel);
-            let size = (self.label as f32 * 0.6).round() as i32;
-            let (width, height) = overlay::measure(&text, size);
-            overlay::draw_text(
-                dc,
-                &Text {
-                    content: text,
-                    x: label.left + (label.right - label.left - width) / 2 - frozen.left,
-                    y: label.top + (label.bottom - label.top - height) / 2 - frozen.top,
-                    size,
-                    colour: draw::INK,
-                },
-            );
+            select::paint_tag(frozen, dc, tag, &hex(pixel), self.font(), 29, self.scale);
         }
     }
 
@@ -124,6 +133,10 @@ impl Tool for Loupe {
         Reply::done()
     }
 
+    fn cursor(&self) -> Cursor {
+        Cursor::Eyedropper
+    }
+
     fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
         self
     }
@@ -141,7 +154,7 @@ pub fn pick() {
         at,
         picked: false,
         zoom: (8.0 * scale).round() as i32,
-        label: (24.0 * scale).round() as i32,
+        scale,
     };
     thread::spawn(move || {
         let hex = select::run(loupe, false, || {})

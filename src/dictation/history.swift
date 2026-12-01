@@ -197,7 +197,7 @@ final class HistoryPanel: NSObject, NSSearchFieldDelegate, NSTableViewDataSource
         panel.orderOut(nil)
     }
 
-    private static func origin() -> NSPoint {
+    static func origin() -> NSPoint {
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
         let bounds = screen?.visibleFrame ?? NSRect(origin: .zero, size: size)
@@ -283,7 +283,7 @@ final class HistoryPanel: NSObject, NSSearchFieldDelegate, NSTableViewDataSource
         if !shown.isEmpty { table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false) }
         note.isHidden = !shown.isEmpty
         if !history.enabled {
-            note.stringValue = "Turn on “Remember what I copy” in Utilities."
+            note.stringValue = "Turn on “Remember what I copy” in Clipboard."
         } else if history.items.isEmpty {
             note.stringValue = "Nothing copied yet."
         } else {

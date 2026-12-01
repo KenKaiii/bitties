@@ -4,37 +4,43 @@
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CAPTUREBLT, COLORONCOLOR, CreateCompatibleDC, CreateDIBSection, CreatePen,
-    CreateSolidBrush, DIB_RGB_COLORS, DeleteDC, DeleteObject, EndPaint, FillRect, GetDC,
-    GetStockObject, HBITMAP, HDC, HGDIOBJ, InvalidateRect, NULL_BRUSH, PAINTSTRUCT, PS_SOLID,
-    Rectangle, ReleaseDC, RoundRect, SRCCOPY, SelectObject, SetStretchBltMode, StretchBlt,
+    AC_SRC_ALPHA, AC_SRC_OVER, AlphaBlend, BLENDFUNCTION, BeginPaint, BitBlt, CAPTUREBLT,
+    COLORONCOLOR, CreateBitmap, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC,
+    DeleteObject, EndPaint, GetDC, HBITMAP, HDC, HGDIOBJ, InvalidateRect, PAINTSTRUCT, ReleaseDC,
+    SRCCOPY, SelectObject, SetStretchBltMode, StretchBlt,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, GWL_EXSTYLE,
-    GetClassNameW, GetMessageW, GetSystemMetrics, GetWindowLongW, GetWindowThreadProcessId,
-    HWND_TOPMOST, IDC_CROSS, IsIconic, IsWindowVisible, LoadCursorW, MA_NOACTIVATE, MSG,
-    PostMessageW, PostQuitMessage, RegisterClassW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SetCursor, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage,
-    WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-    WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WNDCLASSW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateIconIndirect, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    EnumWindows, GWL_EXSTYLE, GetClassNameW, GetMessageW, GetSystemMetrics, GetWindowLongW,
+    GetWindowThreadProcessId, HCURSOR, HWND_TOPMOST, ICONINFO, IsIconic, IsWindowVisible,
+    KillTimer, MA_NOACTIVATE, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetCursor, SetTimer,
+    SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage, WDA_EXCLUDEFROMCAPTURE,
+    WM_APP, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT,
+    WM_RBUTTONDOWN, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR, w};
 
-use super::draw;
+use super::draw::{self, Canvas};
 use super::overlay::{self, Shot, Text, bitmap_info};
+use super::sketch::{self, Cursor, Stroke};
 
 const WM_PICK_CANCEL: u32 = WM_APP + 10;
 const WM_PICK_SPACE: u32 = WM_APP + 11;
+// The timer that redraws the pen lines while dragging.
+const SHIMMER: usize = 1;
+const SHIMMER_MS: u32 = 140;
 // The open picker's window, so the keyboard hook can hand it Esc and Space.
 static OPEN: AtomicUsize = AtomicUsize::new(0);
 
@@ -138,15 +144,21 @@ impl Frozen {
                 dim: None,
             };
             if dimmed && copied.is_ok() {
-                // Dark enough to read as "Bitties is waiting" even over a dark desktop.
+                // Mixed a third of the way to warm ink rather than black, as on the Mac: dark
+                // enough to read as "Bitties is waiting" even over a dark desktop.
                 if let Ok((dim_dc, dim_bitmap, dim_previous, dim_bits)) =
                     memory_bitmap(screen, width, height)
                 {
                     let len = (width * height * 4) as usize;
                     let source = std::slice::from_raw_parts(bits, len);
                     let target = std::slice::from_raw_parts_mut(dim_bits, len);
-                    for (out, value) in target.iter_mut().zip(source) {
-                        *out = (u16::from(*value) * 174 / 255) as u8;
+                    let ink = draw::INK;
+                    let ink = [ink.2, ink.1, ink.0].map(|value| (value * 255.0).round() as u16);
+                    for (index, (out, value)) in target.iter_mut().zip(source).enumerate() {
+                        *out = match ink.get(index % 4) {
+                            Some(tint) => ((u16::from(*value) * 164 + tint * 92) / 256) as u8,
+                            None => 255,
+                        };
                     }
                     frozen.dim = Some((dim_dc, dim_bitmap, dim_previous));
                 }
@@ -277,6 +289,8 @@ pub struct Reply {
     pub invalidate: Vec<RECT>,
     pub done: bool,
     pub capture: Option<bool>,
+    /// Starts or stops the shimmer timer.
+    pub timer: Option<bool>,
 }
 
 impl Reply {
@@ -285,6 +299,7 @@ impl Reply {
             invalidate: Vec::new(),
             done: false,
             capture: None,
+            timer: None,
         }
     }
 
@@ -310,6 +325,13 @@ pub trait Tool {
     fn cancel(&mut self) -> Reply;
     fn space(&mut self) -> Reply {
         Reply::none()
+    }
+    /// The shimmer timer fired.
+    fn tick(&mut self) -> Reply {
+        Reply::none()
+    }
+    fn cursor(&self) -> Cursor {
+        Cursor::Pencil
     }
     fn into_any(self: Box<Self>) -> Box<dyn std::any::Any>;
 }
@@ -447,14 +469,16 @@ unsafe extern "system" fn picker_proc(
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_ERASEBKGND => return LRESULT(1),
         WM_SETCURSOR => {
-            // SAFETY: a stock system cursor.
-            unsafe {
-                if let Ok(cross) = LoadCursorW(None, IDC_CROSS) {
-                    SetCursor(Some(cross));
-                }
-            }
+            let kind = SESSION.with(|session| {
+                session
+                    .try_borrow()
+                    .ok()
+                    .and_then(|session| session.as_ref().map(|s| s.tool.cursor()))
+            });
+            set_drawn_cursor(kind.unwrap_or(Cursor::Pencil));
             return LRESULT(1);
         }
+        WM_TIMER => with_tool(|tool| tool.tick()),
         WM_PAINT => {
             paint(hwnd);
             return LRESULT(0);
@@ -506,6 +530,15 @@ fn apply(hwnd: HWND, reply: Reply) {
             }
             Some(false) => {
                 let _ = ReleaseCapture();
+            }
+            None => {}
+        }
+        match reply.timer {
+            Some(true) => {
+                SetTimer(Some(hwnd), SHIMMER, SHIMMER_MS, None);
+            }
+            Some(false) => {
+                let _ = KillTimer(Some(hwnd), SHIMMER);
             }
             None => {}
         }
@@ -561,33 +594,187 @@ fn paint(hwnd: HWND) {
     }
 }
 
-/// The accent outline around a selection, in screen coordinates on `dc` (whose origin is the screen's).
-pub fn outline(frozen: &Frozen, dc: HDC, rect: RECT, width: i32) {
-    let colour = colorref(draw::ACCENT);
-    // SAFETY: a pen and the stock null brush selected for one Rectangle call, then restored.
+// Drawn cursors by kind and display scale (percent), made once and kept for the life of the process.
+static CURSORS: Mutex<Vec<(Cursor, i32, usize)>> = Mutex::new(Vec::new());
+
+/// Shows a drawn cursor, sized for the monitor under the pointer.
+pub fn set_drawn_cursor(kind: Cursor) {
+    let scale = overlay::scale_at(overlay::cursor());
+    let key = (scale * 100.0).round() as i32;
+    let mut cursors = CURSORS.lock().unwrap_or_else(PoisonError::into_inner);
+    let found = cursors
+        .iter()
+        .find(|(cached, at, _)| *cached == kind && *at == key)
+        .map(|&(_, _, handle)| handle);
+    let Some(handle) = found.or_else(|| {
+        let handle = make_cursor(kind, scale)?;
+        cursors.push((kind, key, handle));
+        Some(handle)
+    }) else {
+        return;
+    };
+    // SAFETY: a cursor this process made and never destroys.
     unsafe {
-        let pen = CreatePen(PS_SOLID, width, colour);
-        let old_pen = SelectObject(dc, pen.into());
-        let old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
-        let _ = Rectangle(
-            dc,
-            rect.left - frozen.left - width / 2,
-            rect.top - frozen.top - width / 2,
-            rect.right - frozen.left + (width + 1) / 2,
-            rect.bottom - frozen.top + (width + 1) / 2,
-        );
-        SelectObject(dc, old_brush);
-        SelectObject(dc, old_pen);
-        let _ = DeleteObject(pen.into());
+        SetCursor(Some(HCURSOR(handle as *mut _)));
     }
 }
 
-/// The oat hint pill, centred on the monitor under the cursor, until the drag starts.
-pub fn hint_rect(text: &str) -> (RECT, i32, (i32, i32)) {
+fn make_cursor(kind: Cursor, scale: f32) -> Option<usize> {
+    let (canvas, (x, y)) = kind.image(scale);
+    let (width, height) = (canvas.width, canvas.height);
+    let pixels = sketch::straight_bgra(&canvas);
+    let info = bitmap_info(width, height);
+    // An all-clear AND mask: the colour bitmap's own alpha shapes the cursor.
+    let stride = ((width + 15) / 16 * 2) as usize;
+    let mask_bits = vec![0u8; stride * height as usize];
+    // SAFETY: a DIB section filled with exactly its own size of pixels and a mask bitmap, both
+    // deleted once CreateIconIndirect has copied them.
+    unsafe {
+        let mut bits = std::ptr::null_mut();
+        let colour = CreateDIBSection(
+            None,
+            &raw const info,
+            DIB_RGB_COLORS,
+            &raw mut bits,
+            None,
+            0,
+        )
+        .ok()?;
+        std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits.cast::<u8>(), pixels.len());
+        let mask = CreateBitmap(width, height, 1, 1, Some(mask_bits.as_ptr().cast()));
+        let info = ICONINFO {
+            fIcon: false.into(),
+            xHotspot: x as u32,
+            yHotspot: y as u32,
+            hbmMask: mask,
+            hbmColor: colour,
+        };
+        let made = CreateIconIndirect(&raw const info);
+        let _ = DeleteObject(mask.into());
+        let _ = DeleteObject(colour.into());
+        made.ok().map(|icon| icon.0 as usize)
+    }
+}
+
+/// Lays a drawn canvas over `dc` with its top-left at (left, top) in screen coordinates.
+fn blend(frozen: &Frozen, dc: HDC, canvas: &Canvas, left: i32, top: i32) {
+    let Ok((source, bitmap, previous, bits)) = memory_bitmap(dc, canvas.width, canvas.height)
+    else {
+        return;
+    };
+    let pixels = canvas.bgra();
+    // SAFETY: fills a DIB section of exactly this size, alpha-blends it onto a live DC, then
+    // undoes memory_bitmap.
+    unsafe {
+        std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits, pixels.len());
+        let _ = AlphaBlend(
+            dc,
+            left - frozen.left,
+            top - frozen.top,
+            canvas.width,
+            canvas.height,
+            source,
+            0,
+            0,
+            canvas.width,
+            canvas.height,
+            BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            },
+        );
+        SelectObject(source, previous);
+        let _ = DeleteObject(bitmap.into());
+        let _ = DeleteDC(source);
+    }
+}
+
+fn overlaps(a: RECT, b: RECT) -> bool {
+    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+}
+
+/// Pen strokes (screen coordinates) painted on one canvas covering `area`.
+pub fn paint_strokes(frozen: &Frozen, dc: HDC, strokes: &[Stroke], area: RECT) {
+    let mut canvas = Canvas::new(area.right - area.left, area.bottom - area.top);
+    for stroke in strokes {
+        stroke.paint(&mut canvas, (area.left as f32, area.top as f32));
+    }
+    blend(frozen, dc, &canvas, area.left, area.top);
+}
+
+/// How far a sketched edge reaches outside its rect, in whole pixels.
+pub fn edge_pad(scale: f32) -> i32 {
+    sketch::edge_reach(scale).ceil() as i32
+}
+
+/// The pen-sketched edge round `rect` (screen coordinates), in strips along each side so a big
+/// area stays quick; strips outside `clip` are skipped.
+pub fn paint_edge(frozen: &Frozen, dc: HDC, rect: RECT, seed: u32, scale: f32, clip: RECT) {
+    let strokes = sketch::edge(
+        (
+            rect.left as f32,
+            rect.top as f32,
+            (rect.right - rect.left) as f32,
+            (rect.bottom - rect.top) as f32,
+        ),
+        seed,
+        scale,
+    );
+    let bounds = (rect.left, rect.top, rect.right, rect.bottom);
+    for (left, top, right, bottom) in sketch::strips(bounds, edge_pad(scale)) {
+        let strip = RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        if overlaps(strip, clip) {
+            paint_strokes(frozen, dc, &strokes, strip);
+        }
+    }
+}
+
+/// The room a tag's pen outline needs round its rect.
+pub fn tag_margin(scale: f32) -> i32 {
+    (3.0 * scale).ceil() as i32
+}
+
+/// A drawn paper tag over `rect` (screen coordinates) with `text` centred in ink.
+pub fn paint_tag(
+    frozen: &Frozen,
+    dc: HDC,
+    rect: RECT,
+    text: &str,
+    size: i32,
+    seed: u32,
+    scale: f32,
+) {
+    let margin = tag_margin(scale);
+    let outer = inflate(rect, margin);
+    let mut canvas = Canvas::new(outer.right - outer.left, outer.bottom - outer.top);
+    sketch::tag(&mut canvas, margin as f32, seed, scale);
+    blend(frozen, dc, &canvas, outer.left, outer.top);
+    let (width, height) = overlay::measure(text, size);
+    overlay::draw_text(
+        dc,
+        &Text {
+            content: text.to_string(),
+            x: rect.left + (rect.right - rect.left - width) / 2 - frozen.left,
+            y: rect.top + (rect.bottom - rect.top - height) / 2 - frozen.top,
+            size,
+            colour: draw::INK,
+        },
+    );
+}
+
+/// The hint tag, centred on the monitor under the cursor, until the drag starts.
+pub fn hint_rect(text: &str) -> (RECT, i32, f32) {
     let mouse = overlay::cursor();
     let scale = overlay::scale_at(mouse);
     let size = (14.0 * scale).round() as i32;
-    let (text_width, text_height) = overlay::measure(text, size);
+    let (text_width, _) = overlay::measure(text, size);
     let area = overlay::work_area(mouse);
     let width = text_width + (36.0 * scale) as i32;
     let height = (36.0 * scale) as i32;
@@ -601,11 +788,14 @@ pub fn hint_rect(text: &str) -> (RECT, i32, (i32, i32)) {
             bottom: top + height,
         },
         size,
-        (
-            left + (18.0 * scale) as i32,
-            top + (height - text_height) / 2,
-        ),
+        scale,
     )
+}
+
+/// Everything the hint tag paints, for redrawing it.
+pub fn hint_area(text: &str) -> RECT {
+    let (rect, _, scale) = hint_rect(text);
+    inflate(rect, tag_margin(scale))
 }
 
 /// The virtual screen (every monitor) in screen coordinates.
@@ -623,59 +813,9 @@ pub fn virtual_screen() -> RECT {
     }
 }
 
-fn colorref(c: draw::Rgb) -> COLORREF {
-    COLORREF((c.0 * 255.0) as u32 | (((c.1 * 255.0) as u32) << 8) | (((c.2 * 255.0) as u32) << 16))
-}
-
-/// Fills `rect` (screen coordinates) with a flat colour.
-pub fn fill(frozen: &Frozen, dc: HDC, rect: RECT, colour: draw::Rgb) {
-    let local = RECT {
-        left: rect.left - frozen.left,
-        top: rect.top - frozen.top,
-        right: rect.right - frozen.left,
-        bottom: rect.bottom - frozen.top,
-    };
-    // SAFETY: a brush created for one FillRect call, then deleted.
-    unsafe {
-        let brush = CreateSolidBrush(colorref(colour));
-        FillRect(dc, &raw const local, brush);
-        let _ = DeleteObject(brush.into());
-    }
-}
-
 pub fn paint_hint(frozen: &Frozen, dc: HDC, text: &str) {
-    let (rect, size, (x, y)) = hint_rect(text);
-    // SAFETY: GDI objects created, selected for one RoundRect call, then restored and deleted.
-    unsafe {
-        let brush = CreateSolidBrush(colorref(draw::TOP));
-        let pen = CreatePen(PS_SOLID, 1, colorref(draw::BORDER));
-        let old_brush = SelectObject(dc, brush.into());
-        let old_pen = SelectObject(dc, pen.into());
-        let height = rect.bottom - rect.top;
-        let _ = RoundRect(
-            dc,
-            rect.left - frozen.left,
-            rect.top - frozen.top,
-            rect.right - frozen.left,
-            rect.bottom - frozen.top,
-            height,
-            height,
-        );
-        SelectObject(dc, old_pen);
-        SelectObject(dc, old_brush);
-        let _ = DeleteObject(pen.into());
-        let _ = DeleteObject(brush.into());
-    }
-    overlay::draw_text(
-        dc,
-        &Text {
-            content: text.to_string(),
-            x: x - frozen.left,
-            y: y - frozen.top,
-            size,
-            colour: draw::INK,
-        },
-    );
+    let (rect, size, scale) = hint_rect(text);
+    paint_tag(frozen, dc, rect, text, size, 13, scale);
 }
 
 /// A window that can be picked: on screen, not Bitties', not the desktop or a see-through overlay.
@@ -764,7 +904,10 @@ struct Picker {
     current: Option<POINT>,
     hover: Option<RECT>,
     chosen: Option<(RECT, bool)>,
-    outline: i32,
+    scale: f32,
+    // Bumped by the shimmer timer while dragging, and when the hovered window changes.
+    seed: u32,
+    hover_seed: u32,
 }
 
 const RECORD_HINT: &str = "Drag to record an area  ·  Esc to cancel";
@@ -781,6 +924,58 @@ impl Picker {
             self.selection()
         }
     }
+
+    // A window's outline sits just outside it, so the pen never hides the window's own edge.
+    fn window_gap(&self) -> i32 {
+        (4.0 * self.scale).round() as i32
+    }
+
+    // The size on a paper tag below and right of the pointer, flipped to stay on its monitor.
+    fn size_tag(&self) -> Option<(RECT, String, i32)> {
+        let rect = self.selection()?;
+        let at = self.current?;
+        let text = format!(
+            "{} \u{d7} {}",
+            rect.right - rect.left,
+            rect.bottom - rect.top
+        );
+        let size = (13.0 * self.scale).round() as i32;
+        let (text_width, text_height) = overlay::measure(&text, size);
+        let width = text_width + (24.0 * self.scale) as i32;
+        let height = text_height + (12.0 * self.scale) as i32;
+        let gap = (16.0 * self.scale) as i32;
+        let edge = (6.0 * self.scale) as i32;
+        let area = overlay::work_area(at);
+        let mut left = at.x + gap;
+        let mut top = at.y + gap;
+        if left + width > area.right - edge {
+            left = at.x - gap - width;
+        }
+        if top + height > area.bottom - edge {
+            top = at.y - gap - height;
+        }
+        let tag = RECT {
+            left,
+            top,
+            right: left + width,
+            bottom: top + height,
+        };
+        Some((tag, text, size))
+    }
+
+    // Everything the selection paints beyond the bright area: its pen edge and size tag.
+    fn dirty(&self) -> Vec<RECT> {
+        let pad = edge_pad(self.scale) + self.window_gap();
+        let edge = self.marked().map(|rect| inflate(rect, pad));
+        let tag = self
+            .size_tag()
+            .map(|(tag, _, _)| inflate(tag, tag_margin(self.scale)));
+        edge.into_iter().chain(tag).collect()
+    }
+
+    fn hovered(&self, at: POINT) -> Option<RECT> {
+        self.windows.iter().find(|rect| contains(rect, at)).copied()
+    }
 }
 
 impl Tool for Picker {
@@ -788,25 +983,46 @@ impl Tool for Picker {
         frozen.paint_screen(dc, clip, true);
         if let Some(rect) = self.marked() {
             frozen.paint_bright(dc, rect);
-            outline(frozen, dc, rect, self.outline);
+            if self.window_mode {
+                let seed = self.hover_seed.wrapping_mul(31);
+                let around = inflate(rect, self.window_gap());
+                paint_edge(frozen, dc, around, seed, self.scale, clip);
+            } else {
+                paint_edge(
+                    frozen,
+                    dc,
+                    rect,
+                    self.seed.wrapping_mul(31),
+                    self.scale,
+                    clip,
+                );
+                if let Some((tag, text, size)) = self.size_tag() {
+                    let seed = self.seed.wrapping_add(text.len() as u32 * 97);
+                    paint_tag(frozen, dc, tag, &text, size, seed, self.scale);
+                }
+            }
         } else if self.recording {
             paint_hint(frozen, dc, RECORD_HINT);
         }
     }
 
     fn mouse(&mut self, event: Mouse, at: POINT) -> Reply {
-        let pad = self.outline * 2;
-        let before = self.marked().map(|rect| inflate(rect, pad));
-        let hint = (self.recording && self.start.is_none()).then(|| hint_rect(RECORD_HINT).0);
+        let before = self.dirty();
+        let hint = (self.recording && self.start.is_none()).then(|| hint_area(RECORD_HINT));
         let mut reply = Reply::none();
         match event {
             Mouse::Down if !self.window_mode => {
                 self.start = Some(at);
                 self.current = Some(at);
                 reply.capture = Some(true);
+                reply.timer = (!overlay::reduce_motion()).then_some(true);
             }
             Mouse::Move if self.window_mode => {
-                self.hover = self.windows.iter().find(|rect| contains(rect, at)).copied();
+                let hover = self.hovered(at);
+                if hover != self.hover {
+                    self.hover = hover;
+                    self.hover_seed = self.hover_seed.wrapping_add(1);
+                }
             }
             Mouse::Move if self.start.is_some() => self.current = Some(at),
             Mouse::Up if self.window_mode => {
@@ -818,6 +1034,7 @@ impl Tool for Picker {
             Mouse::Up if self.start.is_some() => {
                 self.current = Some(at);
                 reply.capture = Some(false);
+                reply.timer = Some(false);
                 let min = if self.recording { 8 } else { 2 };
                 if let Some(rect) = self.selection()
                     && rect.right - rect.left >= min
@@ -833,8 +1050,7 @@ impl Tool for Picker {
             }
             _ => {}
         }
-        let after = self.marked().map(|rect| inflate(rect, pad));
-        reply.invalidate = [before, after, hint].into_iter().flatten().collect();
+        reply.invalidate = before.into_iter().chain(self.dirty()).chain(hint).collect();
         reply
     }
 
@@ -849,11 +1065,8 @@ impl Tool for Picker {
         }
         self.window_mode = !self.window_mode;
         if self.window_mode {
-            self.hover = self
-                .windows
-                .iter()
-                .find(|rect| contains(rect, overlay::cursor()))
-                .copied();
+            self.hover = self.hovered(overlay::cursor());
+            self.hover_seed = self.hover_seed.wrapping_add(1);
         }
         let everything = RECT {
             left: i32::MIN / 2,
@@ -862,6 +1075,26 @@ impl Tool for Picker {
             bottom: i32::MAX / 2,
         };
         Reply::redraw(vec![everything])
+    }
+
+    // Redraws the pen lines a few times a second while dragging, like a hand-drawn cartoon line.
+    fn tick(&mut self) -> Reply {
+        if self.start.is_none() {
+            return Reply {
+                timer: Some(false),
+                ..Reply::none()
+            };
+        }
+        self.seed = self.seed.wrapping_add(1);
+        Reply::redraw(self.dirty())
+    }
+
+    fn cursor(&self) -> Cursor {
+        if self.window_mode {
+            Cursor::Camera
+        } else {
+            Cursor::Pencil
+        }
     }
 
     fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
@@ -892,7 +1125,9 @@ fn picker(window_mode: bool, recording: bool) -> Picker {
         current: None,
         hover,
         chosen: None,
-        outline: (2.0 * scale).round().max(1.0) as i32,
+        scale,
+        seed: 1,
+        hover_seed: 1,
     }
 }
 

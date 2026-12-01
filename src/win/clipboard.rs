@@ -25,6 +25,7 @@ static OWN_SEQUENCE: AtomicU32 = AtomicU32::new(0);
 // Bitties' short-lived swaps (paste as plain text), which clipboard history skips.
 static TRANSIENT: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 static LINKS: AtomicBool = AtomicBool::new(false);
+static IMAGES: AtomicBool = AtomicBool::new(false);
 static HISTORY: AtomicBool = AtomicBool::new(false);
 static LISTENING: AtomicBool = AtomicBool::new(false);
 const MAX_LINK: usize = 8192;
@@ -355,15 +356,22 @@ pub fn watch_links(on: bool) {
     listen();
 }
 
+pub fn watch_images(on: bool) {
+    IMAGES.store(on, Ordering::Release);
+    listen();
+}
+
 pub fn watch_history(on: bool) {
     HISTORY.store(on, Ordering::Release);
     listen();
 }
 
-// The listener stays registered while "Clean copied links" or clipboard history is on.
+// The listener stays registered while "Clean copied links", "Shrink copied images" or clipboard history is on.
 fn listen() {
     let Some(hwnd) = helper_hwnd() else { return };
-    let on = LINKS.load(Ordering::Acquire) || HISTORY.load(Ordering::Acquire);
+    let on = LINKS.load(Ordering::Acquire)
+        || IMAGES.load(Ordering::Acquire)
+        || HISTORY.load(Ordering::Acquire);
     if LISTENING.swap(on, Ordering::AcqRel) == on {
         return;
     }
@@ -377,7 +385,8 @@ fn listen() {
     }
 }
 
-/// `WM_CLIPBOARDUPDATE`: fresh copies go to clipboard history, and a single link to Rust's link cleaner.
+/// `WM_CLIPBOARDUPDATE`: fresh copies go to clipboard history, a lone image to Rust's shrinker and
+/// a single link to Rust's link cleaner.
 pub fn on_update() {
     let count = sequence();
     if take_transient(count) || concealed() {
@@ -386,13 +395,83 @@ pub fn on_update() {
     if HISTORY.load(Ordering::Acquire) {
         history::record(count);
     }
-    if !LINKS.load(Ordering::Acquire) || count == OWN_SEQUENCE.load(Ordering::Acquire) {
+    if count == OWN_SEQUENCE.load(Ordering::Acquire) {
+        return;
+    }
+    if IMAGES.load(Ordering::Acquire)
+        && let Some((width, height, alpha)) = lone_image()
+    {
+        emit_text(
+            "image-copied",
+            &format!("{count} {width} {height} {}", u8::from(alpha)),
+        );
+        return;
+    }
+    if !LINKS.load(Ordering::Acquire) {
         return;
     }
     let Some(text) = text() else { return };
     if let Some(link) = link_candidate(&text) {
         emit_text("link-copied", &format!("{count} {link}"));
     }
+}
+
+// Only bitmap formats (Windows adds the bitmap variants of a DIB itself), so nothing else is lost.
+fn lone_image() -> Option<(u32, u32, bool)> {
+    let png = format("PNG");
+    let _open = Open::new().ok()?;
+    let mut has_dib = false;
+    let mut has_png = false;
+    let mut next = 0;
+    loop {
+        // SAFETY: enumerates formats while the clipboard is open.
+        next = unsafe { EnumClipboardFormats(next) };
+        match next {
+            0 => break,
+            8 => has_dib = true,
+            2 | 17 => {}
+            other if other == png => has_png = true,
+            _ => return None,
+        }
+    }
+    if has_png {
+        return crate::shrink::png_info(&read(png)?);
+    }
+    if !has_dib {
+        return None;
+    }
+    // Only the header is needed, but GetClipboardData hands over the whole block.
+    let (width, height) = crate::shrink::dib_size(&read(CF_DIB.0.into())?)?;
+    Some((width, height, false))
+}
+
+/// The copied picture as a file an image decoder reads: the PNG when there is one, else the DIB as a BMP.
+pub fn image_source() -> Option<Vec<u8>> {
+    let png = format("PNG");
+    let _open = Open::new().ok()?;
+    read(png).or_else(|| crate::shrink::bmp_file(&read(CF_DIB.0.into())?))
+}
+
+/// A shrunk picture: a DIB for most apps, the PNG and (when smaller) a JPEG for those that take them.
+pub fn set_shrunk_image(
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+    png_bytes: Vec<u8>,
+    jpeg: Option<Vec<u8>>,
+) -> Result<(), String> {
+    let (width, height) = (
+        i32::try_from(width).map_err(|err| err.to_string())?,
+        i32::try_from(height).map_err(|err| err.to_string())?,
+    );
+    let mut items = vec![
+        (CF_DIB.0.into(), dib(bgra, width, height)),
+        (format("PNG"), png_bytes),
+    ];
+    if let Some(jpeg) = jpeg {
+        items.push((format("JFIF"), jpeg));
+    }
+    write(&items)
 }
 
 /// Skipped when something else was copied while Rust was cleaning.

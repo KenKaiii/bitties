@@ -19,18 +19,18 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetCursorPos, HWND_TOPMOST, IDC_HAND, LoadCursorW,
-    MA_NOACTIVATE, RegisterClassW, SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetCursor,
-    SetWindowDisplayAffinity, SetWindowPos, ShowWindow, SystemParametersInfoW, ULW_ALPHA,
-    UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_SETCURSOR,
-    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-    WS_POPUP,
+    CreateWindowExW, DefWindowProcW, GetCursorPos, HWND_TOPMOST, MA_NOACTIVATE, RegisterClassW,
+    SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
+    SystemParametersInfoW, ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_SETCURSOR, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
 use super::audio::{self, Sound};
 use super::draw::{self, Art, Canvas, Rgb};
+use super::sketch::Cursor;
 use super::{after, cancel, every};
 
 const PILL_HEIGHT: f32 = 30.0;
@@ -112,13 +112,13 @@ unsafe extern "system" fn pill_proc(
         // Clicking a pill must never take focus from the app being recorded or typed into.
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_SETCURSOR if stop => {
-            // SAFETY: a stock system cursor.
-            unsafe {
-                if let Ok(hand) = LoadCursorW(None, IDC_HAND) {
-                    SetCursor(Some(hand));
-                }
-            }
+            super::select::set_drawn_cursor(Cursor::OpenHand);
             LRESULT(1)
+        }
+        // The open hand closes while the Stop pill is held down.
+        WM_LBUTTONDOWN if stop => {
+            super::select::set_drawn_cursor(Cursor::ClosedHand);
+            LRESULT(0)
         }
         WM_LBUTTONUP if stop => {
             super::recorder::stop();

@@ -16,7 +16,6 @@ final class Recorder: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOut
     // Set by `pref gif-clips on|off`.
     var gif = false
     private var state = State.idle
-    private var selectors: [NSPanel] = []
     private var stream: SCStream?
     private var recording: SCRecordingOutput?
     private var file: URL?
@@ -33,58 +32,25 @@ final class Recorder: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOut
     func toggle() {
         switch state {
         case .idle: beginSelection()
-        case .selecting: _ = cancelSelection()
+        case .selecting: _ = Picker.cancelCurrent()
         case .recording: stop()
         case .starting, .stopping: break
         }
     }
 
-    // Esc while dragging; true when there was a selection to cancel.
-    func cancelSelection() -> Bool {
-        guard state == .selecting else { return false }
-        closeSelectors()
-        state = .idle
-        Sfx.shared.play(.soft)
-        emit("record-cancelled")
-        return true
-    }
-
     private func beginSelection() {
         state = .selecting
         Sfx.shared.play(.open)
-        let mouse = NSEvent.mouseLocation
-        selectors = NSScreen.screens.map { screen in
-            let panel = NSPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-            panel.isOpaque = false
-            panel.backgroundColor = .clear
-            panel.level = .screenSaver
-            panel.hasShadow = false
-            panel.hidesOnDeactivate = false
-            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-            panel.setFrame(screen.frame, display: false)
-            let view = SelectionView(frame: NSRect(origin: .zero, size: screen.frame.size)) { [weak self] rect in
-                self?.selected(rect, on: screen)
-            }
-            view.showsHint = NSMouseInRect(mouse, screen.frame, false)
-            panel.contentView = view
-            panel.orderFrontRegardless()
-            return panel
+        Picker.show(mode: .area, switches: false, hints: [.area: "Drag to record an area  ·  Esc to cancel"]) { [weak self] picked in
+            self?.selected(picked)
         }
-        NSCursor.crosshair.push()
         emit("record-selecting")
     }
 
-    private func closeSelectors() {
-        NSCursor.pop()
-        for panel in selectors { panel.orderOut(nil) }
-        selectors = []
-    }
-
-    // `rect` is in global AppKit coordinates; nil means the drag was too small to record.
-    private func selected(_ rect: NSRect?, on screen: NSScreen) {
+    // Esc, a right-click or a drag too small to record all come back as nil.
+    private func selected(_ picked: Picker.Picked?) {
         guard state == .selecting else { return }
-        closeSelectors()
-        guard let rect else {
+        guard case let .area(rect, screen) = picked else {
             state = .idle
             Sfx.shared.play(.soft)
             emit("record-cancelled")
@@ -276,87 +242,6 @@ final class Recorder: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOut
 
 enum RecorderError: Error {
     case message(String)
-}
-
-// Full-screen, see-through panel content: drag to draw the area to record.
-final class SelectionView: NSView {
-    // Only the screen under the mouse says what to do, so the hint isn't repeated on every display.
-    var showsHint = false
-    private static let hint = "Drag to record an area  ·  Esc to cancel" as NSString
-    private let onDone: (NSRect?) -> Void
-    private var start: NSPoint?
-    private var current: NSPoint?
-
-    init(frame: NSRect, onDone: @escaping (NSRect?) -> Void) {
-        self.onDone = onDone
-        super.init(frame: frame)
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    override func resetCursorRects() {
-        addCursorRect(bounds, cursor: .crosshair)
-    }
-
-    private var selection: NSRect? {
-        guard let start, let current else { return nil }
-        return NSRect(x: min(start.x, current.x), y: min(start.y, current.y), width: abs(current.x - start.x), height: abs(current.y - start.y))
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        start = convert(event.locationInWindow, from: nil)
-        current = start
-        needsDisplay = true
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        current = convert(event.locationInWindow, from: nil)
-        needsDisplay = true
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        current = convert(event.locationInWindow, from: nil)
-        guard let rect = selection, rect.width >= 8, rect.height >= 8, let window else {
-            onDone(nil)
-            return
-        }
-        onDone(rect.offsetBy(dx: window.frame.minX, dy: window.frame.minY))
-    }
-
-    override func rightMouseDown(with event: NSEvent) {
-        onDone(nil)
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        // Dark enough to read as "Bitties is waiting" even over a dark desktop.
-        NSColor.black.withAlphaComponent(0.32).setFill()
-        bounds.fill()
-        guard let rect = selection else {
-            if showsHint { drawHint() }
-            return
-        }
-        NSColor.clear.setFill()
-        rect.fill(using: .copy)
-        let outline = NSBezierPath(rect: rect.insetBy(dx: -0.5, dy: -0.5))
-        outline.lineWidth = 1.5
-        Pill.accent.setStroke()
-        outline.stroke()
-    }
-
-    // The same pill as the "copied" overlay, centred on the screen until the drag starts.
-    private func drawHint() {
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 14, weight: .semibold),
-            .foregroundColor: Pill.ink,
-        ]
-        let text = Self.hint.size(withAttributes: attributes)
-        let size = NSSize(width: ceil(text.width) + 36, height: 36)
-        let pill = NSRect(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
-        Pill.drawBody(in: pill)
-        Self.hint.draw(at: NSPoint(x: pill.minX + 18, y: pill.midY - text.height / 2), withAttributes: attributes)
-    }
 }
 
 // Little "● Stop 0:12" pill just below the recorded area; clicking it ends the recording.

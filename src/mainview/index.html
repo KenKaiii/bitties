@@ -35,42 +35,56 @@
             <div class="setup-step" data-step="hi">
                 <header class="head">
                     <h1 id="setup-title" tabindex="-1">Hi, we're the Bitties</h1>
-                    <p class="setup-lead">Five little tools, one window. Setup takes about a minute.</p>
+                    <p class="setup-lead">Seven little tools, one window.<span data-mac-only> ⌥Space opens any of them.</span></p>
                 </header>
                 <ul class="rows setup-rows">
                     <li class="setup-row">
                         <span class="setup-bitty awake" data-bitty="snap"></span>
                         <span class="row-text">
                             <span class="row-label">Snap</span>
-                            <span class="row-desc">Screenshots, text and colours from the screen</span>
+                            <span class="row-desc">Screenshots, text and colours</span>
                         </span>
                     </li>
                     <li class="setup-row">
                         <span class="setup-bitty awake" data-bitty="hum"></span>
                         <span class="row-text">
                             <span class="row-label">Hum</span>
-                            <span class="row-desc" data-win="Hold Ctrl+Win and talk; Hum types it for you">Hold fn and talk; Hum types it for you</span>
+                            <span class="row-desc" data-win="Hold Ctrl+Win and talk">Hold fn and talk</span>
+                        </span>
+                    </li>
+                    <li class="setup-row">
+                        <span class="setup-bitty awake" data-bitty="clip"></span>
+                        <span class="row-text">
+                            <span class="row-label">Clip</span>
+                            <span class="row-desc">Copy, paste, convert</span>
+                        </span>
+                    </li>
+                    <li class="setup-row">
+                        <span class="setup-bitty awake" data-bitty="tune"></span>
+                        <span class="row-text">
+                            <span class="row-label">Tune</span>
+                            <span class="row-desc">Volume for each app</span>
                         </span>
                     </li>
                     <li class="setup-row">
                         <span class="setup-bitty awake" data-bitty="flip"></span>
                         <span class="row-text">
                             <span class="row-label">Flip</span>
-                            <span class="row-desc">Quick switches like keep awake and dark mode</span>
+                            <span class="row-desc">Keep awake, dark mode and more</span>
                         </span>
                     </li>
                     <li class="setup-row">
                         <span class="setup-bitty awake" data-bitty="dusty"></span>
                         <span class="row-text">
                             <span class="row-label">Dusty</span>
-                            <span class="row-desc" data-win="Finds what's slowing your PC down">Finds what's slowing your Mac down</span>
+                            <span class="row-desc" data-win="Finds what's slowing your PC">Finds what's slowing your Mac</span>
                         </span>
                     </li>
                     <li class="setup-row">
                         <span class="setup-bitty awake" data-bitty="kee"></span>
                         <span class="row-text">
                             <span class="row-label">Kee</span>
-                            <span class="row-desc" data-win="Keeps your API keys in Credential Manager">Keeps your API keys in the Keychain</span>
+                            <span class="row-desc" data-win="API keys in Credential Manager">API keys in the Keychain</span>
                         </span>
                     </li>
                 </ul>
@@ -296,7 +310,7 @@
                         </section>
                     </div>
                 </div>
-                <p class="status" id="screenshot-status" role="status" aria-live="polite"></p>
+                <p class="status" id="screenshot-status" role="status" aria-live="polite" data-idle="Screenshots, text and colours from your screen"></p>
             </header>
 
             <section aria-labelledby="shots-title">
@@ -322,10 +336,7 @@
                         <p class="keycaps small-caps"><kbd data-key="alt">⌥</kbd><kbd data-key="shift">⇧</kbd><kbd data-key="cmd">⌘</kbd><kbd data-key="5">5</kbd></p>
                     </li>
                     <li class="row">
-                        <span class="row-text">
-                            <span class="row-label">Pin on top</span>
-                            <span class="row-desc">Floats the copied image</span>
-                        </span>
+                        <span class="row-label">Pin on top</span>
                         <p class="keycaps small-caps"><kbd data-key="alt">⌥</kbd><kbd data-key="shift">⇧</kbd><kbd data-key="cmd">⌘</kbd><kbd>P</kbd></p>
                     </li>
                 </ul>
@@ -399,8 +410,8 @@
 
         <section class="panel panel-scroll" role="tabpanel" id="panel-utilities" aria-labelledby="tab-utilities" hidden>
             <header class="head">
-                <h1>Utilities</h1>
-                <p class="status" id="utilities-status" role="status" aria-live="polite"></p>
+                <h1>Switches</h1>
+                <p class="status" id="utilities-status" role="status" aria-live="polite" data-idle="Quick system switches, one click each"></p>
             </header>
 
             <ul class="rows">
@@ -463,44 +474,125 @@
                 </li>
             </ul>
 
-            <section class="group" aria-labelledby="clipboard-title">
-                <h2 class="section-label" id="clipboard-title">Clipboard</h2>
+            <section class="group" aria-labelledby="snap-title" data-mac-only>
+                <h2 class="section-label" id="snap-title">Windows</h2>
                 <ul class="rows">
                     <li>
                         <label class="row">
-                            <span class="row-text">
-                                <span class="row-label">Clean copied links</span>
-                                <span class="row-desc">Strips tracking like utm_ and fbclid</span>
-                            </span>
-                            <input class="switch" type="checkbox" data-pref="clean-links" disabled>
+                            <span class="row-label">Snap windows with keys</span>
+                            <input class="switch" type="checkbox" data-pref="window-snap" disabled>
                         </label>
                     </li>
                     <li class="row">
-                        <span class="row-label">Paste as plain text</span>
-                        <p class="keycaps small-caps"><kbd data-key="alt">⌥</kbd><kbd data-key="shift">⇧</kbd><kbd data-key="cmd">⌘</kbd><kbd>V</kbd></p>
-                    </li>
-                    <li>
-                        <label class="row">
-                            <span class="row-text">
-                                <span class="row-label">Remember what I copy</span>
-                                <span class="row-desc">Last 50, in memory; skips passwords</span>
-                            </span>
-                            <input class="switch" type="checkbox" data-pref="clipboard-history" disabled>
-                        </label>
+                        <span class="row-label">Left or right half</span>
+                        <p class="keycaps small-caps"><kbd>⌃</kbd><kbd data-key="alt">⌥</kbd><kbd aria-label="Left arrow">←</kbd><kbd aria-label="Right arrow">→</kbd></p>
                     </li>
                     <li class="row">
-                        <span class="row-label">Clipboard history</span>
-                        <p class="keycaps small-caps"><kbd data-key="alt">⌥</kbd><kbd data-key="shift">⇧</kbd><kbd data-key="cmd">⌘</kbd><kbd>H</kbd></p>
+                        <span class="row-label">Top or bottom half</span>
+                        <p class="keycaps small-caps"><kbd>⌃</kbd><kbd data-key="alt">⌥</kbd><kbd aria-label="Up arrow">↑</kbd><kbd aria-label="Down arrow">↓</kbd></p>
+                    </li>
+                    <li class="row">
+                        <span class="row-label">Fill the screen</span>
+                        <p class="keycaps small-caps"><kbd>⌃</kbd><kbd data-key="alt">⌥</kbd><kbd aria-label="Return">↩</kbd></p>
+                    </li>
+                    <li class="row">
+                        <span class="row-label">Centre</span>
+                        <p class="keycaps small-caps"><kbd>⌃</kbd><kbd data-key="alt">⌥</kbd><kbd>C</kbd></p>
+                    </li>
+                    <li class="row">
+                        <span class="row-label">Put it back</span>
+                        <p class="keycaps small-caps"><kbd>⌃</kbd><kbd data-key="alt">⌥</kbd><kbd aria-label="Delete">⌫</kbd></p>
                     </li>
                 </ul>
             </section>
         </section>
 
+        <section class="panel panel-scroll" role="tabpanel" id="panel-clipboard" aria-labelledby="tab-clipboard" hidden>
+            <header class="head">
+                <h1>Clipboard</h1>
+                <p class="status" id="clipboard-status" role="status" aria-live="polite" data-idle="Cleaner copies, plain pastes and conversions"></p>
+            </header>
+
+            <ul class="rows">
+                <li>
+                    <label class="row">
+                        <span class="row-text">
+                            <span class="row-label">Clean copied links</span>
+                            <span class="row-desc">Strips tracking</span>
+                        </span>
+                        <input class="switch" type="checkbox" data-pref="clean-links" disabled>
+                    </label>
+                </li>
+                <li>
+                    <label class="row">
+                        <span class="row-text">
+                            <span class="row-label">Shrink copied images</span>
+                            <span class="row-desc">Max 1920 px</span>
+                        </span>
+                        <input class="switch" type="checkbox" data-pref="shrink-images" disabled>
+                    </label>
+                </li>
+                <li class="row">
+                    <span class="row-label">Paste as plain text</span>
+                    <p class="keycaps small-caps"><kbd data-key="alt">⌥</kbd><kbd data-key="shift">⇧</kbd><kbd data-key="cmd">⌘</kbd><kbd>V</kbd></p>
+                </li>
+                <li>
+                    <label class="row">
+                        <span class="row-text">
+                            <span class="row-label">Remember what I copy</span>
+                            <span class="row-desc">Last 50; skips passwords</span>
+                        </span>
+                        <input class="switch" type="checkbox" data-pref="clipboard-history" disabled>
+                    </label>
+                </li>
+                <li class="row">
+                    <span class="row-label">Clipboard history</span>
+                    <p class="keycaps small-caps"><kbd data-key="alt">⌥</kbd><kbd data-key="shift">⇧</kbd><kbd data-key="cmd">⌘</kbd><kbd>H</kbd></p>
+                </li>
+            </ul>
+
+            <section class="group" aria-labelledby="files-title">
+                <h2 class="section-label" id="files-title">Files</h2>
+                <ul class="rows">
+                    <li class="row">
+                        <span class="row-text">
+                            <span class="row-label" id="convert-label">Convert a file</span>
+                            <span class="row-desc" id="convert-desc">Keeps the original</span>
+                        </span>
+                        <button class="secondary small" type="button" id="convert-pick" aria-describedby="convert-label convert-desc">Choose…</button>
+                    </li>
+                </ul>
+                <div class="convert-choices" id="convert-choices" hidden>
+                    <p class="convert-file" id="convert-file"></p>
+                    <ul class="convert-formats" id="convert-formats" aria-labelledby="convert-file"></ul>
+                </div>
+                <progress class="meter-bar convert-progress" id="convert-bar" max="1" aria-labelledby="convert-status" hidden></progress>
+                <p class="status convert-status" id="convert-status" role="status" aria-live="polite"></p>
+            </section>
+        </section>
+
+        <section class="panel panel-scroll" role="tabpanel" id="panel-sound" aria-labelledby="tab-sound" hidden>
+            <header class="head">
+                <h1>Sound</h1>
+                <p class="status">Turn each app up or down</p>
+            </header>
+
+            <ul class="rows" id="mixer-rows"></ul>
+            <p class="hint mixer-empty" id="mixer-empty">Nothing's playing.</p>
+            <p class="hint mixer-note" id="mixer-note" hidden>
+                <span id="mixer-note-text"></span>
+                <button class="link small" type="button" id="mixer-settings" data-mac-only>Open Settings</button>
+            </p>
+        </section>
+
         <section class="panel panel-clean" role="tabpanel" id="panel-clean" aria-labelledby="tab-clean" hidden>
             <header class="head head-split">
-                <div class="title-row">
-                    <h1>Clean</h1>
-                    <p class="clean-level" id="clean-level" data-level="unknown"></p>
+                <div>
+                    <div class="title-row">
+                        <h1>Clean</h1>
+                        <p class="clean-level" id="clean-level" data-level="unknown"></p>
+                    </div>
+                    <p class="status">Close leftovers and free up space</p>
                 </div>
                 <div class="more-wrap">
                     <button class="icon-button" type="button" id="clean-more-button" aria-label="More" aria-expanded="false" aria-controls="clean-more">
@@ -583,7 +675,7 @@
         <section class="panel panel-keys" role="tabpanel" id="panel-keys" aria-labelledby="tab-keys" hidden>
             <header class="head">
                 <h1>Keys</h1>
-                <p class="status" id="keys-status" role="status" aria-live="polite"></p>
+                <p class="status" id="keys-status" role="status" aria-live="polite" data-idle="Your API keys, safe and searchable"></p>
             </header>
 
             <form class="keys-form" id="keys-form" aria-labelledby="keys-form-title" novalidate hidden>
@@ -636,7 +728,15 @@
             <svg class="bitty bitty-hum" viewBox="0 0 40 40" aria-hidden="true" focusable="false"><g class="b-all"><path class="b-stroke" d="M8 19a12 12 0 0 0 24 0M20 31v4M14 36.5h12"/><rect class="b-fill" x="12" y="3" width="16" height="25" rx="8"/><g class="b-open"><g class="b-blink"><circle class="b-eye" cx="16.5" cy="13.5" r="2"/><circle class="b-eye" cx="23.5" cy="13.5" r="2"/></g></g><g class="b-closed"><path class="b-lid" d="M14.1 13.1q2.4 2.16 4.8 0"/><path class="b-lid" d="M21.1 13.1q2.4 2.16 4.8 0"/></g><ellipse class="b-mouth" cx="20" cy="21" rx="3" ry="2.6"/></g></svg>
             <span class="tab-label" aria-hidden="true">Hum</span>
         </button>
-        <button class="tab" type="button" role="tab" id="tab-utilities" title="Utilities" aria-label="Utilities" aria-controls="panel-utilities" aria-selected="false">
+        <button class="tab" type="button" role="tab" id="tab-clipboard" title="Clipboard" aria-label="Clipboard" aria-controls="panel-clipboard" aria-selected="false">
+            <svg class="bitty bitty-clip" viewBox="0 0 40 40" aria-hidden="true" focusable="false"><g class="b-all"><rect class="b-fill" x="8" y="7" width="24" height="30" rx="5"/><rect class="b-fill" x="14" y="2.5" width="12" height="8" rx="2.5"/><path class="b-mark" d="M17 7h6M15 28h10M15 32h6"/><g class="b-open"><g class="b-blink"><circle class="b-eye" cx="16" cy="19" r="2.3"/><circle class="b-eye" cx="24" cy="19" r="2.3"/></g></g><g class="b-closed"><path class="b-lid" d="M13.3 18.6q2.7 2.43 5.4 0"/><path class="b-lid" d="M21.3 18.6q2.7 2.43 5.4 0"/></g></g></svg>
+            <span class="tab-label" aria-hidden="true">Clip</span>
+        </button>
+        <button class="tab" type="button" role="tab" id="tab-sound" title="Sound" aria-label="Sound" aria-controls="panel-sound" aria-selected="false">
+            <svg class="bitty bitty-tune" viewBox="0 0 40 40" aria-hidden="true" focusable="false"><g class="b-all"><rect class="b-fill" x="3" y="11" width="14" height="18" rx="4"/><path class="b-fill" d="M12 13 24.5 4.6Q27 3 27 6v28q0 3-2.5 1.4L12 27z"/><path class="b-stroke" d="M31 15q2.5 5 0 10M34.5 11q4.5 9 0 18"/><g class="b-open"><g class="b-blink"><circle class="b-eye" cx="11.5" cy="19.5" r="2.1"/><circle class="b-eye" cx="19" cy="19.5" r="2.1"/></g></g><g class="b-closed"><path class="b-lid" d="M9.1 19.1q2.4 2.16 4.8 0"/><path class="b-lid" d="M16.6 19.1q2.4 2.16 4.8 0"/></g></g></svg>
+            <span class="tab-label" aria-hidden="true">Tune</span>
+        </button>
+        <button class="tab" type="button" role="tab" id="tab-utilities" title="Switches" aria-label="Switches" aria-controls="panel-utilities" aria-selected="false">
             <svg class="bitty bitty-flip" viewBox="0 0 40 40" aria-hidden="true" focusable="false"><g class="b-all"><rect class="b-fill" x="9" y="27" width="5" height="7" rx="2"/><rect class="b-fill" x="26" y="27" width="5" height="7" rx="2"/><rect class="b-fill" x="3" y="10" width="34" height="20" rx="10"/><g class="b-knob"><circle class="b-knobfill" cx="13" cy="20" r="7.5"/><g class="b-open"><g class="b-blink"><circle class="b-eye" cx="10.5" cy="19.5" r="1.6"/><circle class="b-eye" cx="15.5" cy="19.5" r="1.6"/></g></g><g class="b-closed"><path class="b-lid" d="M8.5 19.1q2 1.8 4 0"/><path class="b-lid" d="M13.5 19.1q2 1.8 4 0"/></g></g></g></svg>
             <span class="tab-label" aria-hidden="true">Flip</span>
         </button>

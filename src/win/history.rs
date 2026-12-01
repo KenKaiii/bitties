@@ -350,7 +350,7 @@ fn refill(query: &str) {
             .unzip()
     });
     let note = if !enabled {
-        Some("Turn on \"Remember what I copy\" in Bitties › Utilities.")
+        Some("Turn on \"Remember what I copy\" in Bitties › Clipboard.")
     } else if labels.is_empty() && query.trim().is_empty() {
         Some("Nothing copied yet.")
     } else if labels.is_empty() {

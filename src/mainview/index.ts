@@ -22,7 +22,23 @@ type ScreenshotStatus =
 	| "shot-note"
 	| "markdown-reading"
 	| "markdown-copied";
-type ClipboardEvent = "link-cleaned" | "plain-pasted" | "plain-error" | "history-pasted";
+type ClipboardEvent =
+	| "link-cleaned"
+	| "plain-pasted"
+	| "plain-error"
+	| "history-pasted"
+	| "image-shrunk";
+type ConvertStage = "picked" | "progress" | "done" | "error";
+interface ConvertPick {
+	name: string;
+	kind: string;
+	targets: { id: string; label: string }[];
+}
+interface MixerApp {
+	app: string;
+	name: string;
+	level: number;
+}
 type Prefs = Record<string, boolean | string>;
 interface StyleKit {
 	host: string;
@@ -53,6 +69,8 @@ interface BittiesHandlers extends CleanHandlers, KeysHandlers, SetupHandlers {
 	onStyleKit: (kit: StyleKit) => void;
 	onTidyUnavailable: (reason: string) => void;
 	onClipboard: (event: ClipboardEvent, text: string) => void;
+	onConvert: (stage: ConvertStage, detail: unknown) => void;
+	onMixer: (apps: MixerApp[]) => void;
 }
 
 declare global {
@@ -159,6 +177,12 @@ function toolShortcut(event: KeyboardEvent): string | null {
 		...(isWindows ? {} : { KeyF: "style", KeyM: "markdown" }),
 	};
 	return tools[event.code] ?? null;
+}
+
+function bytes(count: number): string {
+	if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)} MB`;
+	if (count >= 1_000) return `${Math.round(count / 1_000)} KB`;
+	return `${count} bytes`;
 }
 
 // Status lines stay within their two reserved lines.
@@ -333,13 +357,7 @@ function setupUtilities() {
 		describeAwake();
 	};
 
-	const handlers: Pick<BittiesHandlers, "onUtilities" | "onUtilityError" | "onClipboard"> = {
-		onClipboard(event, text) {
-			if (event === "link-cleaned") show(`Cleaned a copied link: ${preview(text, 60)}`, "success");
-			else if (event === "plain-pasted") show("Pasted as plain text.", "success");
-			else if (event === "history-pasted") show("Pasted from clipboard history.", "success");
-			else show(text || "Couldn't paste as plain text.", "error");
-		},
+	const handlers: Pick<BittiesHandlers, "onUtilities" | "onUtilityError"> = {
 		onUtilities(states) {
 			// Share-safe owns the other switches while it's on, so it can put them back as they were.
 			const shareSafe = states["share-safe"] === true;
@@ -363,6 +381,207 @@ function setupUtilities() {
 		},
 	};
 	return { refresh, handlers, onPrefs };
+}
+
+function setupClipboard(): BittiesHandlers["onClipboard"] {
+	const status = document.getElementById("clipboard-status");
+	const show = status ? statusLine(status) : () => {};
+	return (event, text) => {
+		if (event === "link-cleaned") show(`Cleaned a copied link: ${preview(text, 60)}`, "success");
+		else if (event === "plain-pasted") show("Pasted as plain text.", "success");
+		else if (event === "history-pasted") show("Pasted from clipboard history.", "success");
+		else if (event === "image-shrunk") {
+			const [before, after] = text.split(" ").map(Number);
+			show(
+				before && after
+					? `Shrank a copied image from ${bytes(before)} to ${bytes(after)}.`
+					: "Shrank a copied image.",
+				"success",
+			);
+		} else show(text || "Couldn't paste as plain text.", "error");
+	};
+}
+
+function isConvertPick(detail: unknown): detail is ConvertPick {
+	if (typeof detail !== "object" || detail === null) return false;
+	const pick = detail as Partial<ConvertPick>;
+	return typeof pick.name === "string" && Array.isArray(pick.targets);
+}
+
+// Clipboard › Files: pick a file in a native dialog, then the format; the copy lands next to it.
+function setupConvert(): BittiesHandlers["onConvert"] {
+	const pick = document.getElementById("convert-pick") as HTMLButtonElement | null;
+	const choices = document.getElementById("convert-choices");
+	const file = document.getElementById("convert-file");
+	const formats = document.getElementById("convert-formats");
+	const bar = document.getElementById("convert-bar") as HTMLProgressElement | null;
+	const status = document.getElementById("convert-status");
+	if (!pick || !choices || !file || !formats || !bar || !status) return () => {};
+	const show = statusLine(status);
+	let name = "";
+
+	const setBusy = (busy: boolean) => {
+		pick.disabled = busy;
+		for (const button of formats.querySelectorAll("button")) button.disabled = busy;
+		bar.hidden = !busy;
+	};
+
+	pick.addEventListener("click", () => {
+		show("");
+		if (!sendToHost({ action: "convert-pick" })) {
+			show("Can't reach the app. Try restarting Bitties.", "error");
+		}
+	});
+
+	return (stage, detail) => {
+		if (stage === "picked" && isConvertPick(detail)) {
+			name = detail.name;
+			file.textContent = `Make ${name} into:`;
+			formats.replaceChildren(
+				...detail.targets.map((target) => {
+					const item = document.createElement("li");
+					const button = document.createElement("button");
+					button.type = "button";
+					button.className = "secondary small";
+					button.textContent = target.label;
+					button.addEventListener("click", () => {
+						setBusy(true);
+						bar.removeAttribute("value");
+						show(`Converting ${name}…`);
+						if (!sendToHost({ action: "convert", id: target.id })) {
+							setBusy(false);
+							show("Can't reach the app. Try restarting Bitties.", "error");
+						}
+					});
+					item.append(button);
+					return item;
+				}),
+			);
+			choices.hidden = false;
+			show("");
+			formats.querySelector("button")?.focus();
+		} else if (stage === "progress" && typeof detail === "number") {
+			setBusy(true);
+			// Images finish too fast to measure; the bar just shows it's working until then.
+			if (detail > 0) bar.value = detail;
+			else bar.removeAttribute("value");
+		} else if (stage === "done") {
+			setBusy(false);
+			choices.hidden = true;
+			pick.focus();
+			show(`Saved ${String(detail)} next to the original.`, "success");
+		} else if (stage === "error") {
+			setBusy(false);
+			show(String(detail || "Couldn't convert that file."), "error");
+		}
+	};
+}
+
+interface MixerRow {
+	item: HTMLLIElement;
+	name: HTMLLabelElement;
+	input: HTMLInputElement;
+	value: HTMLOutputElement;
+}
+
+// Sound: one slider per app playing sound, polled while the tab is open.
+function setupMixer() {
+	const list = document.getElementById("mixer-rows");
+	const empty = document.getElementById("mixer-empty");
+	const note = document.getElementById("mixer-note");
+	const noteText = document.getElementById("mixer-note-text");
+	const settings = document.getElementById("mixer-settings");
+	const rows = new Map<string, MixerRow>();
+	// The app whose slider is in the user's hand; polling never moves it.
+	let held: string | null = null;
+	let timer: number | undefined;
+	let next = 0;
+
+	settings?.addEventListener("click", () => sendToHost({ action: "perm-open", id: "screen" }));
+
+	const paint = (row: MixerRow, percent: number) => {
+		row.input.value = String(percent);
+		row.input.style.setProperty("--fill", `${percent}%`);
+		row.input.setAttribute("aria-valuetext", `${percent}%`);
+		row.value.textContent = `${percent}%`;
+	};
+
+	const create = (app: string): MixerRow => {
+		const id = `mixer-${next++}`;
+		const item = document.createElement("li");
+		item.className = "row";
+		const name = document.createElement("label");
+		name.className = "row-label mixer-name";
+		name.htmlFor = id;
+		const end = document.createElement("span");
+		end.className = "row-end";
+		const input = document.createElement("input");
+		input.type = "range";
+		input.className = "slider";
+		input.id = id;
+		input.min = "0";
+		input.max = "100";
+		input.step = "5";
+		const value = document.createElement("output");
+		value.className = "mixer-value";
+		value.htmlFor.add(id);
+		end.append(input, value);
+		item.append(name, end);
+		const row = { item, name, input, value };
+		input.addEventListener("input", () => {
+			held = app;
+			if (note) note.hidden = true;
+			paint(row, Number(input.value));
+			sendToHost({ action: "mixer-set", id: app, level: Number(input.value) / 100 });
+		});
+		input.addEventListener("change", () => {
+			held = null;
+		});
+		input.addEventListener("blur", () => {
+			if (held === app) held = null;
+		});
+		rows.set(app, row);
+		return row;
+	};
+
+	const render = (apps: MixerApp[]) => {
+		if (!list) return;
+		const playing = new Set(apps.map((app) => app.app));
+		for (const [app, row] of rows) {
+			if (playing.has(app) || app === held) continue;
+			row.item.remove();
+			rows.delete(app);
+		}
+		apps.forEach((app, index) => {
+			const row = rows.get(app.app) ?? create(app.app);
+			row.name.textContent = app.name;
+			row.input.setAttribute("aria-label", `${app.name} volume`);
+			if (app.app !== held) paint(row, Math.round(app.level * 100));
+			if (list.children[index] !== row.item)
+				list.insertBefore(row.item, list.children[index] ?? null);
+		});
+		if (empty) empty.hidden = rows.size > 0;
+	};
+
+	const poll = () => {
+		if (!document.hidden) sendToHost({ action: "mixer-list" });
+	};
+
+	const setVisible = (visible: boolean) => {
+		window.clearInterval(timer);
+		timer = undefined;
+		if (!visible) return;
+		poll();
+		timer = window.setInterval(poll, 2000);
+	};
+
+	const onError = (message: string) => {
+		if (!note || !noteText) return;
+		noteText.textContent = message;
+		note.hidden = false;
+	};
+
+	return { render, setVisible, onError };
 }
 
 function setupDictation(): BittiesHandlers["onDictation"] {
@@ -545,6 +764,9 @@ const keys = setupKeys(sendToHost, react);
 const onScreenshot = setupScreenshot();
 const onDictation = setupDictation();
 const onPrefSwitches = setupPrefs();
+const onClipboard = setupClipboard();
+const onConvert = setupConvert();
+const mixer = setupMixer();
 // Setup's Try it step watches the same dictation and screenshot events as the tabs.
 let onboarding: ReturnType<typeof setupOnboarding> | null = null;
 window.bitties = {
@@ -569,12 +791,21 @@ window.bitties = {
 	...utilities.handlers,
 	...clean.handlers,
 	...keys.handlers,
+	onClipboard,
+	onConvert,
+	onMixer: mixer.render,
+	// Mixer problems belong under its sliders, not at the top of the tab.
+	onUtilityError(id, message) {
+		if (id === "mixer") mixer.onError(message);
+		else utilities.handlers.onUtilityError(id, message);
+	},
 };
 // The helper may have reported its status before this page finished loading.
 sendToHost({ action: "dictation-status" });
 sendToHost({ action: "prefs-get" });
 setupTabs((panelId) => {
 	if (panelId === "panel-utilities") utilities.refresh();
+	mixer.setVisible(panelId === "panel-sound");
 	clean.setVisible(panelId === "panel-clean");
 	for (const control of document.querySelectorAll<HTMLElement>("[data-for-panel]")) {
 		control.hidden = control.getAttribute("data-for-panel") !== panelId;

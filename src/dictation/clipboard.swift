@@ -1,14 +1,28 @@
-// Clipboard tools: clean copied links (with Rust's help) and paste as plain text.
+// Clipboard tools: clean copied links and shrink copied images (with Rust's help), paste as plain text.
 import AppKit
 import ApplicationServices
+import ImageIO
 
-// Polls the clipboard while "Clean copied links" is on; Rust cleans the link and answers `set-link`.
-final class LinkWatcher {
+// Polls the clipboard while "Clean copied links" or "Shrink copied images" is on. Rust decides:
+// it cleans the link (`set-link`) or picks the image's new size and format (`shrink-image`).
+final class CopyWatcher {
+    // Image formats a plain image copy carries; anything more (a web page's URL, a file) is left alone.
+    private static let imageTypes: Set<String> = [
+        "public.png", "public.tiff", "Apple PNG pasteboard type", "NeXT TIFF v4.0 pasteboard type",
+    ]
+    private static let maxImageBytes = 64 * 1024 * 1024
     private var timer: Timer?
     private var lastSeen = NSPasteboard.general.changeCount
 
-    var enabled = false {
-        didSet { enabled ? start() : stop() }
+    var links = false {
+        didSet { update() }
+    }
+    var images = false {
+        didSet { update() }
+    }
+
+    private func update() {
+        links || images ? start() : stop()
     }
 
     private func start() {
@@ -30,18 +44,34 @@ final class LinkWatcher {
         let count = pasteboard.changeCount
         guard count != lastSeen else { return }
         lastSeen = count
-        guard count != ownChangeCount else { return }
+        guard count != ownChangeCount, !transientChangeCounts.contains(count) else { return }
         // Password managers and Keys mark their copies; those are never read.
         let types = pasteboard.types ?? []
         guard !types.contains(where: { skippedTypes.contains($0.rawValue) }),
-              pasteboard.pasteboardItems?.count == 1,
-              let text = pasteboard.string(forType: .string) else { return }
+              let items = pasteboard.pasteboardItems, items.count == 1 else { return }
+        if images, let image = Self.loneImage(items[0]) {
+            emit("image-copied", ["text": "\(count) \(image.width) \(image.height) \(image.alpha ? 1 : 0)"])
+            return
+        }
+        guard links, let text = pasteboard.string(forType: .string) else { return }
         let link = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard link.count <= 8192,
               !link.contains(where: \.isWhitespace),
               let scheme = URL(string: link)?.scheme?.lowercased(),
               scheme == "http" || scheme == "https" else { return }
         emit("link-copied", ["text": "\(count) \(link)"])
+    }
+
+    // Pixel size and transparency of an item holding only a PNG or TIFF; read from the header, not decoded.
+    private static func loneImage(_ item: NSPasteboardItem) -> (width: Int, height: Int, alpha: Bool)? {
+        guard !item.types.isEmpty, item.types.allSatisfy({ imageTypes.contains($0.rawValue) }),
+              let data = item.data(forType: .png) ?? item.data(forType: .tiff),
+              data.count <= maxImageBytes,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int else { return nil }
+        return (width, height, properties[kCGImagePropertyHasAlpha] as? Bool ?? true)
     }
 
     // Skipped when something else was copied while Rust was cleaning.

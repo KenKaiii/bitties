@@ -73,10 +73,15 @@ enum Capture {
 
     // One clipboard item holding the PNG and its path: image-aware apps take the picture, terminals the path.
     static func copyShot(path: String) {
-        guard let data = FileManager.default.contents(atPath: path) else {
+        guard var data = FileManager.default.contents(atPath: path) else {
             Sfx.shared.play(.soft)
             emit("capture-error", ["message": "The screenshot file went missing."])
             return
+        }
+        // Stays a PNG, so the path on the clipboard still names what's in the file.
+        if Shrink.enabled, let smaller = Shrink.downscaledPNG(data),
+           (try? smaller.write(to: URL(fileURLWithPath: path), options: .atomic)) != nil {
+            data = smaller
         }
         let item = NSPasteboardItem()
         item.setData(data, forType: .png)
@@ -88,23 +93,28 @@ enum Capture {
 
     private static var sampler: NSColorSampler?
 
-    // macOS's magnifier; clicking a pixel copies it as #RRGGBB, Esc gives up.
-    static func pickColour() {
+    // macOS's magnifier, when the loupe can't freeze the screens; clicking a pixel copies it, Esc gives up.
+    static func sample() {
         guard sampler == nil else { return }
         let picker = NSColorSampler()
         sampler = picker
         picker.show { colour in
             DispatchQueue.main.async {
                 sampler = nil
-                guard let colour, let hex = hex(colour) else {
-                    Sfx.shared.play(.soft)
-                    return
-                }
-                writePasteboard { $0.setString(hex, forType: .string) }
-                copiedOverlay.show()
-                emit("colour-copied", ["text": hex])
+                copyColour(colour.flatMap(hex))
             }
         }
+    }
+
+    // Puts a picked #RRGGBB on the clipboard; nil means the pick was cancelled.
+    static func copyColour(_ hex: String?) {
+        guard let hex else {
+            Sfx.shared.play(.soft)
+            return
+        }
+        writePasteboard { $0.setString(hex, forType: .string) }
+        copiedOverlay.show()
+        emit("colour-copied", ["text": hex])
     }
 
     static func hex(_ colour: NSColor) -> String? {

@@ -21,12 +21,15 @@ mod history;
 mod ico;
 mod keyboard;
 mod manifest;
+mod mixer;
 mod model;
 mod overlay;
 mod pin;
 mod recorder;
 mod resample;
 pub mod select;
+pub mod shrink;
+mod sketch;
 pub mod tray;
 
 pub use capture::take_screenshot;
@@ -102,6 +105,7 @@ pub fn stop() {
     on_helper(dictate::shutdown);
     // Bitties may exit before the helper gets to it; the speakers mustn't stay muted.
     audio::restore_output();
+    mixer::reset();
 }
 
 fn run_helper(data_dir: &Path, ready: &mpsc::Sender<Result<(), String>>) {
@@ -324,6 +328,10 @@ enum Command {
     RecordToggle,
     Pref(String, bool),
     SetLink(u32, String),
+    ShrinkImage(u32, crate::shrink::Plan),
+    Convert(String, PathBuf, PathBuf),
+    MixerList,
+    MixerSet(f64, String),
     PastePlain,
     PickColour,
     Pin,
@@ -350,6 +358,7 @@ fn parse(line: &str) -> Option<Command> {
         "sound soft" => Command::Sound(audio::Sound::Soft),
         "perms" => Command::Perms,
         "model-download" => Command::ModelDownload,
+        "mixer-list" => Command::MixerList,
         _ => {
             if let Some(path) = line.strip_prefix("ocr ") {
                 Command::Ocr(PathBuf::from(path))
@@ -358,6 +367,15 @@ fn parse(line: &str) -> Option<Command> {
             } else if let Some(rest) = line.strip_prefix("pref ") {
                 let (name, state) = rest.split_once(' ')?;
                 Command::Pref(name.to_string(), state == "on")
+            } else if let Some(args) = line.strip_prefix("mixer-set ") {
+                let (level, app) = crate::mixer::parse_set(args)?;
+                Command::MixerSet(level, app.to_string())
+            } else if let Some(args) = line.strip_prefix("convert ") {
+                let (id, input, output) = crate::convert::parse_command(args)?;
+                Command::Convert(id.to_string(), input, output)
+            } else if let Some(args) = line.strip_prefix("shrink-image ") {
+                let (count, plan) = crate::shrink::parse_command(args)?;
+                Command::ShrinkImage(u32::try_from(count).ok()?, plan)
             } else {
                 let (count, url) = line.strip_prefix("set-link ")?.split_once(' ')?;
                 Command::SetLink(count.parse().ok()?, url.to_string())
@@ -376,11 +394,16 @@ fn run(command: Command) {
         Command::Pref(name, on) => match name.as_str() {
             "gif-clips" => recorder::set_gif(on),
             "clean-links" => clipboard::watch_links(on),
+            "shrink-images" => shrink::set_enabled(on),
             "clipboard-history" => history::set_enabled(on),
             "tidy-dictation" => dictate::set_tidy(on),
             _ => {}
         },
         Command::SetLink(count, link) => clipboard::replace_link(count, &link),
+        Command::ShrinkImage(count, plan) => shrink::apply(count, plan),
+        Command::Convert(id, input, output) => shrink::convert(&id, input, output),
+        Command::MixerList => mixer::list(),
+        Command::MixerSet(level, app) => mixer::set(&app, level),
         Command::PastePlain => clipboard::paste_plain(),
         Command::PickColour => colour::pick(),
         Command::Pin => pin::show(),
@@ -430,6 +453,31 @@ mod tests {
             ))
         );
         assert_eq!(parse("set-link nope https://a"), None);
+        assert_eq!(
+            parse("shrink-image 9 1920 1080 jpeg"),
+            Some(Command::ShrinkImage(
+                9,
+                crate::shrink::Plan {
+                    width: 1920,
+                    height: 1080,
+                    format: crate::shrink::Format::Jpeg
+                }
+            ))
+        );
+        assert_eq!(parse("shrink-image 9 1920 1080 webp"), None);
+        assert_eq!(parse("mixer-list"), Some(Command::MixerList));
+        assert_eq!(
+            parse("mixer-set 0.40 Some App.exe"),
+            Some(Command::MixerSet(0.4, "Some App.exe".to_string()))
+        );
+        assert_eq!(
+            parse("convert png C:\\My Shots\\a.jpg\tC:\\My Shots\\a.png"),
+            Some(Command::Convert(
+                "png".to_string(),
+                PathBuf::from(r"C:\My Shots\a.jpg"),
+                PathBuf::from(r"C:\My Shots\a.png")
+            ))
+        );
         assert_eq!(parse("sound soft"), Some(Command::Sound(Sound::Soft)));
         assert_eq!(parse("perms"), Some(Command::Perms));
         assert_eq!(parse("pin"), Some(Command::Pin));

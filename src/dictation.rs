@@ -56,6 +56,13 @@ pub fn send(command: &str) {
     crate::win::send(command);
 }
 
+/// Like `send`, but says whether the helper took it.
+#[cfg(windows)]
+pub fn try_send(command: &str) -> bool {
+    send(command);
+    true
+}
+
 #[cfg(windows)]
 pub fn stop() {
     crate::win::stop();
@@ -64,13 +71,21 @@ pub fn stop() {
 /// Sends a one-line command to the helper; ignored if it isn't running.
 #[cfg(not(windows))]
 pub fn send(command: &str) {
-    if let Some(stdin) = HELPER_STDIN
+    let _ = try_send(command);
+}
+
+/// Like `send`, but false when the helper isn't running or its stdin is gone.
+#[cfg(not(windows))]
+pub fn try_send(command: &str) -> bool {
+    HELPER_STDIN
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .as_mut()
-    {
-        let _ = writeln!(stdin, "{command}").and_then(|()| stdin.flush());
-    }
+        .is_some_and(|stdin| {
+            writeln!(stdin, "{command}")
+                .and_then(|()| stdin.flush())
+                .is_ok()
+        })
 }
 
 #[cfg(not(windows))]

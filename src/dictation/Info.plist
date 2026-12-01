@@ -8,5 +8,7 @@
 	<string>Bitties Dictation</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Bitties listens to your voice while you hold fn to dictate.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Bitties turns each app's sound up or down in Bitties' Sound tab.</string>
 </dict>
 </plist>

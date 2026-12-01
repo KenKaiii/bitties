@@ -15,13 +15,88 @@ pub enum Mode {
 /// Agent shots and their paths stay on the clipboard for a day, then get swept.
 pub const AGENT_SHOT_MAX_AGE: Duration = Duration::from_hours(24);
 
-// -x silences macOS's own shutter sound; Bitties plays its own, quieter one.
+/// The helper's answer to `pick <mode>`, from Bitties' own drawn picker on macOS.
+#[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn capture_args(mode: Mode) -> &'static [&'static str] {
+pub enum Pick {
+    /// Global points from the top-left of the main screen.
+    Area {
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+    },
+    Window(u32),
+    Cancelled,
+    /// No Screen Recording yet, so macOS's own picker is used instead.
+    Unavailable,
+}
+
+/// The helper command that opens the picker for `mode`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn pick_command(mode: Mode) -> &'static str {
     match mode {
-        Mode::Area | Mode::Text | Mode::Agent => &["-i", "-x"],
-        Mode::Window => &["-i", "-w", "-x"],
+        Mode::Area => "pick area",
+        Mode::Window => "pick window",
+        Mode::Text => "pick text",
+        Mode::Agent => "pick agent",
     }
+}
+
+/// `picked` (`area x y w h` or `window <id>`), `pick-cancelled` or `pick-unavailable`; None for other events.
+/// A garbled pick counts as cancelled, so the screenshot never hangs waiting.
+pub fn parse_pick(kind: &str, text: &str) -> Option<Pick> {
+    match kind {
+        "pick-cancelled" => Some(Pick::Cancelled),
+        "pick-unavailable" => Some(Pick::Unavailable),
+        "picked" => Some(parse_picked(text).unwrap_or(Pick::Cancelled)),
+        _ => None,
+    }
+}
+
+fn parse_picked(text: &str) -> Option<Pick> {
+    let mut words = text.split(' ');
+    match words.next()? {
+        "area" => {
+            let numbers: Vec<i32> = words.map(|word| word.parse().ok()).collect::<Option<_>>()?;
+            let [x, y, width, height] = numbers[..] else {
+                return None;
+            };
+            (width > 0 && height > 0).then_some(Pick::Area {
+                x,
+                y,
+                width,
+                height,
+            })
+        }
+        "window" => {
+            let id = words.next()?.parse().ok()?;
+            words.next().is_none().then_some(Pick::Window(id))
+        }
+        _ => None,
+    }
+}
+
+// -x silences macOS's own shutter sound; Bitties plays its own, quieter one. None: nothing to capture.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn capture_args(mode: Mode, pick: Pick) -> Option<Vec<String>> {
+    let args: Vec<String> = match pick {
+        Pick::Area {
+            x,
+            y,
+            width,
+            height,
+        } => vec![
+            "-x".into(),
+            "-R".into(),
+            format!("{x},{y},{width},{height}"),
+        ],
+        Pick::Window(id) => vec!["-x".into(), "-l".into(), id.to_string()],
+        Pick::Unavailable if mode == Mode::Window => vec!["-i".into(), "-w".into(), "-x".into()],
+        Pick::Unavailable => vec!["-i".into(), "-x".into()],
+        Pick::Cancelled => return None,
+    };
+    Some(args)
 }
 
 #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
@@ -86,23 +161,28 @@ fn target_path(mode: Mode) -> Result<PathBuf, String> {
 }
 
 /// Lets the user pick an area or a window, then puts the image on the clipboard.
-/// Text and Agent shots are left on disk for the helper. `on_open` runs once the selection overlay process has started.
+/// Text and Agent shots are left on disk for the helper. `on_open` runs as the picker opens;
+/// `pick` sends the helper its `pick` command and waits for the answer.
 #[cfg(target_os = "macos")]
-pub fn capture_to_clipboard(mode: Mode, on_open: impl FnOnce()) -> Result<Outcome, String> {
+pub fn capture_to_clipboard(
+    mode: Mode,
+    on_open: impl FnOnce(),
+    pick: impl FnOnce(&str) -> Pick,
+) -> Result<Outcome, String> {
     use std::process::Command;
 
     // Capture to a file first: a missing file is the only reliable "cancelled" signal.
     let path = target_path(mode)?;
     let _ = std::fs::remove_file(&path);
 
-    let mut overlay = Command::new("/usr/sbin/screencapture")
-        .args(capture_args(mode))
-        .arg(&path)
-        .spawn()
-        .map_err(|err| format!("could not start screencapture: {err}"))?;
     on_open();
-    overlay
-        .wait()
+    let Some(args) = capture_args(mode, pick(pick_command(mode))) else {
+        return Ok(Outcome::Cancelled);
+    };
+    Command::new("/usr/sbin/screencapture")
+        .args(args)
+        .arg(&path)
+        .status()
         .map_err(|err| format!("screencapture failed: {err}"))?;
 
     if !path.exists() {
@@ -138,7 +218,11 @@ pub fn capture_to_clipboard(mode: Mode, on_open: impl FnOnce()) -> Result<Outcom
 
 /// Windows: Bitties' own picker over a frozen screen (`src/win/select.rs`); same outcomes as macOS.
 #[cfg(windows)]
-pub fn capture_to_clipboard(mode: Mode, on_open: impl FnOnce()) -> Result<Outcome, String> {
+pub fn capture_to_clipboard(
+    mode: Mode,
+    on_open: impl FnOnce(),
+    _pick: impl FnOnce(&str) -> Pick,
+) -> Result<Outcome, String> {
     let save_to = if matches!(mode, Mode::Text | Mode::Agent) {
         Some(target_path(mode)?)
     } else {
@@ -151,21 +235,99 @@ pub fn capture_to_clipboard(mode: Mode, on_open: impl FnOnce()) -> Result<Outcom
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-pub fn capture_to_clipboard(_mode: Mode, _on_open: impl FnOnce()) -> Result<Outcome, String> {
+pub fn capture_to_clipboard(
+    _mode: Mode,
+    _on_open: impl FnOnce(),
+    _pick: impl FnOnce(&str) -> Pick,
+) -> Result<Outcome, String> {
     Err("Screenshots are only supported on macOS and Windows for now.".to_string())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Mode, agent_shot_path, capture_args, prune_agent_shots};
+    use super::{
+        Mode, Pick, agent_shot_path, capture_args, parse_pick, pick_command, prune_agent_shots,
+    };
     use std::time::{Duration, SystemTime};
 
     #[test]
-    fn window_mode_only_picks_windows_and_all_stay_silent() {
-        assert_eq!(capture_args(Mode::Area), ["-i", "-x"]);
-        assert_eq!(capture_args(Mode::Window), ["-i", "-w", "-x"]);
-        assert_eq!(capture_args(Mode::Text), ["-i", "-x"]);
-        assert_eq!(capture_args(Mode::Agent), ["-i", "-x"]);
+    fn picks_become_silent_screencapture_arguments() {
+        let area = Pick::Area {
+            x: -1440,
+            y: 25,
+            width: 300,
+            height: 200,
+        };
+        assert_eq!(
+            capture_args(Mode::Area, area).unwrap(),
+            ["-x", "-R", "-1440,25,300,200"]
+        );
+        assert_eq!(
+            capture_args(Mode::Text, Pick::Window(4242)).unwrap(),
+            ["-x", "-l", "4242"]
+        );
+        assert_eq!(capture_args(Mode::Agent, Pick::Cancelled), None);
+    }
+
+    #[test]
+    fn without_screen_recording_macos_picks_and_window_mode_only_picks_windows() {
+        assert_eq!(
+            capture_args(Mode::Area, Pick::Unavailable).unwrap(),
+            ["-i", "-x"]
+        );
+        assert_eq!(
+            capture_args(Mode::Window, Pick::Unavailable).unwrap(),
+            ["-i", "-w", "-x"]
+        );
+        assert_eq!(
+            capture_args(Mode::Text, Pick::Unavailable).unwrap(),
+            ["-i", "-x"]
+        );
+        assert_eq!(
+            capture_args(Mode::Agent, Pick::Unavailable).unwrap(),
+            ["-i", "-x"]
+        );
+    }
+
+    #[test]
+    fn parses_the_helpers_pick_answers() {
+        assert_eq!(
+            parse_pick("picked", "area 10 -20 300 200"),
+            Some(Pick::Area {
+                x: 10,
+                y: -20,
+                width: 300,
+                height: 200
+            })
+        );
+        assert_eq!(parse_pick("picked", "window 77"), Some(Pick::Window(77)));
+        assert_eq!(parse_pick("pick-cancelled", ""), Some(Pick::Cancelled));
+        assert_eq!(parse_pick("pick-unavailable", ""), Some(Pick::Unavailable));
+        assert_eq!(parse_pick("recording", ""), None);
+    }
+
+    #[test]
+    fn garbled_picks_cancel_rather_than_capture() {
+        for text in [
+            "",
+            "area 1 2 3",
+            "area 1 2 0 4",
+            "area 1 2 x 4",
+            "window",
+            "window -1",
+            "window 7 8",
+            "screen 1",
+        ] {
+            assert_eq!(parse_pick("picked", text), Some(Pick::Cancelled), "{text}");
+        }
+    }
+
+    #[test]
+    fn each_mode_opens_its_own_picker() {
+        assert_eq!(pick_command(Mode::Area), "pick area");
+        assert_eq!(pick_command(Mode::Window), "pick window");
+        assert_eq!(pick_command(Mode::Text), "pick text");
+        assert_eq!(pick_command(Mode::Agent), "pick agent");
     }
 
     #[test]

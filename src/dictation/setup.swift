@@ -213,7 +213,7 @@ final class DragPill: NSView, NSDraggingSource {
     required init?(coder: NSCoder) { nil }
     override var isFlipped: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func resetCursorRects() { addCursorRect(bounds, cursor: dragging ? .closedHand : .openHand) }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: dragging ? Hand.closed : Hand.open) }
     override func mouseEntered(with event: NSEvent) { hot = true }
     override func mouseExited(with event: NSEvent) { hot = false }
 

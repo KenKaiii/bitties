@@ -2,21 +2,24 @@ use electrobun::{Core, Rect, WebviewCallbacks, WebviewOptions, WindowCallbacks, 
 use std::ffi::c_char;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError, mpsc};
 use std::thread;
 use std::time::Duration;
 
 mod clean;
+mod convert;
 mod dictation;
 // Windows' keyboard hook uses it; the Swift helper has its own copy of the same rule.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod handsfree;
 mod keys;
 mod links;
+mod mixer;
 mod pagemd;
 mod prefs;
 mod screenshot;
 mod setup;
+mod shrink;
 // Only Windows dictation uses it; macOS tidies with Apple Intelligence.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod tidy_rules;
@@ -25,6 +28,19 @@ mod webstyle;
 #[cfg(windows)]
 mod win;
 // The Windows helper's platform-neutral parts, so their tests run on the Mac too.
+// The drawn pickers' geometry and painter, as `win::draw` and `win::sketch`, so their tests run on the Mac too.
+#[cfg(all(test, not(windows)))]
+#[allow(
+    dead_code,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss
+)]
+mod win {
+    pub mod draw;
+    pub mod sketch;
+}
 #[cfg(all(test, not(windows)))]
 #[path = "win/ico.rs"]
 #[allow(dead_code)]
@@ -65,10 +81,11 @@ enum Tool {
     Pin,
     History,
     Markdown,
+    Launcher,
 }
 
 impl Tool {
-    const ALL: [Tool; 9] = [
+    const ALL: [Tool; 10] = [
         Tool::Text,
         Tool::Agent,
         Tool::Record,
@@ -78,6 +95,7 @@ impl Tool {
         Tool::Pin,
         Tool::History,
         Tool::Markdown,
+        Tool::Launcher,
     ];
 
     // Electrobun follows Electron's accelerator names, where ⌥ is `Alt`.
@@ -92,6 +110,7 @@ impl Tool {
             Tool::Pin => "CommandOrControl+Alt+Shift+P",
             Tool::History => "CommandOrControl+Alt+Shift+H",
             Tool::Markdown => "CommandOrControl+Alt+Shift+M",
+            Tool::Launcher => "Alt+Space",
         }
     }
 
@@ -107,6 +126,7 @@ impl Tool {
             Tool::Pin => "pin",
             Tool::History => "history",
             Tool::Markdown => "markdown",
+            Tool::Launcher => "launcher",
         }
     }
 
@@ -120,9 +140,10 @@ impl Tool {
             .find(|tool| tool.accelerator() == accelerator)
     }
 
-    // The style kit and Markdown copy read browser pages through Apple Events, so they're macOS-only.
+    // The style kit and Markdown copy read browser pages through Apple Events, and the launcher
+    // panel is Swift, so they're macOS-only.
     fn available(self) -> bool {
-        cfg!(not(windows)) || !matches!(self, Tool::Style | Tool::Markdown)
+        cfg!(not(windows)) || !matches!(self, Tool::Style | Tool::Markdown | Tool::Launcher)
     }
 
     fn from_helper_event(kind: &str) -> Option<Tool> {
@@ -180,6 +201,10 @@ static MAIN_WINDOW_ID: OnceLock<u32> = OnceLock::new();
 #[cfg(windows)]
 static TRAY_ID: OnceLock<u32> = OnceLock::new();
 static SCREENSHOT_RUNNING: AtomicBool = AtomicBool::new(false);
+// Where the helper's answer to `pick` goes; the screenshot thread waits on the other end.
+static PICK_REPLY: Mutex<Option<mpsc::Sender<screenshot::Pick>>> = Mutex::new(None);
+// A picker left open this long counts as cancelled, so a lost answer can't block screenshots for good.
+const PICK_TIMEOUT: Duration = Duration::from_mins(10);
 static STYLE_RUNNING: AtomicBool = AtomicBool::new(false);
 static MARKDOWN_RUNNING: AtomicBool = AtomicBool::new(false);
 // Latest page style kit and tidy-up problem, replayed when the page (re)loads.
@@ -187,6 +212,8 @@ static LAST_STYLE_JS: Mutex<Option<String>> = Mutex::new(None);
 static LAST_TIDY_JS: Mutex<Option<String>> = Mutex::new(None);
 // Latest dictation status, replayed when the page (re)loads after the helper reported it.
 static LAST_DICTATION_JS: Mutex<Option<String>> = Mutex::new(None);
+// The file picked for Convert; the page only ever sends back a format id.
+static CONVERT_FILE: Mutex<Option<PathBuf>> = Mutex::new(None);
 static SETUP: Mutex<setup::Setup> = Mutex::new(setup::Setup {
     version: setup::SETUP_VERSION,
     done: false,
@@ -197,6 +224,8 @@ static PREFS: Mutex<prefs::Prefs> = Mutex::new(prefs::Prefs {
     clean_links: false,
     gif_clips: false,
     clipboard_history: false,
+    shrink_images: false,
+    window_snap: false,
     keep_awake_mode: utilities::KeepAwakeMode::Always,
 });
 
@@ -342,8 +371,14 @@ fn create_ui() {
             pasted: false,
         });
     } else {
-        send_prefs_to_helper();
+        send_helper_state();
     }
+}
+
+// Saved switches for the helper, and switch states so the launcher shows them from its first press.
+fn send_helper_state() {
+    send_prefs_to_helper();
+    thread::spawn(send_utility_states);
 }
 
 fn lock_prefs() -> std::sync::MutexGuard<'static, prefs::Prefs> {
@@ -443,6 +478,10 @@ fn on_dictation_event(event: &dictation::Event) {
         run_tool(tool);
         return;
     }
+    if event.kind == "launch" {
+        launch(&event.text);
+        return;
+    }
     if event.kind == "tidy-unavailable" {
         let js = format!(
             "window.bitties?.onTidyUnavailable({});",
@@ -454,13 +493,32 @@ fn on_dictation_event(event: &dictation::Event) {
     }
     if matches!(
         event.kind.as_str(),
-        "plain-pasted" | "plain-error" | "history-pasted"
+        "plain-pasted" | "plain-error" | "history-pasted" | "image-shrunk"
     ) {
         eval_in_ui(&clipboard_js(&event.kind, &event.text));
         return;
     }
     if event.kind == "link-copied" {
         clean_copied_link(&event.text);
+        return;
+    }
+    if event.kind == "image-copied" {
+        shrink_copied_image(&event.text);
+        return;
+    }
+    if event.kind == "mixer" {
+        if let Some(apps) = mixer::parse_list(&event.text) {
+            let json = serde_json::to_value(apps).unwrap_or_default();
+            eval_in_ui(&format!("window.bitties?.onMixer({json});"));
+        }
+        return;
+    }
+    if event.kind == "mixer-error" {
+        send_utility_error("mixer", &event.text);
+        return;
+    }
+    if let Some(stage) = event.kind.strip_prefix("convert-") {
+        on_convert_event(stage, &event.text);
         return;
     }
     if let Some(status) = capture_status(&event.kind) {
@@ -472,6 +530,16 @@ fn on_dictation_event(event: &dictation::Event) {
             *LAST_DICTATION_JS
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = Some(js);
+        }
+        return;
+    }
+    if let Some(pick) = screenshot::parse_pick(&event.kind, &event.text) {
+        let reply = PICK_REPLY
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(reply) = reply {
+            let _ = reply.send(pick);
         }
         return;
     }
@@ -515,6 +583,105 @@ fn clean_copied_link(text: &str) {
         dictation::send(&format!("set-link {change_count} {cleaned}"));
         eval_in_ui(&clipboard_js("link-cleaned", &cleaned));
     }
+}
+
+// The helper drops the answer if something newer was copied meanwhile (same changeCount).
+fn shrink_copied_image(text: &str) {
+    let Some(copied) = shrink::parse_copied(text) else {
+        return;
+    };
+    if let Some(plan) = shrink::plan(copied.width, copied.height, copied.has_alpha) {
+        dictation::send(&shrink::command(copied.change_count, plan));
+    }
+}
+
+// Utilities › Convert: a native file dialog, then the page lists what the file can become.
+fn pick_file_to_convert() {
+    let Some(state) = APP_STATE.get() else {
+        return;
+    };
+    let options = electrobun::OpenFileDialogOptions {
+        starting_folder: "~/",
+        allowed_file_types: "*",
+        can_choose_files: true,
+        can_choose_directory: false,
+        allows_multiple_selection: false,
+    };
+    let picked = match state.core.open_file_dialog(options) {
+        Ok(raw) => convert::first_path(&raw),
+        Err(err) => {
+            eval_in_ui(&convert_js("error", &err.into()));
+            return;
+        }
+    };
+    let Some(path) = picked else {
+        return;
+    };
+    match convert::picked_json(&path, cfg!(windows)) {
+        Ok(details) => {
+            *CONVERT_FILE.lock().unwrap_or_else(PoisonError::into_inner) = Some(path);
+            eval_in_ui(&convert_js("picked", &details));
+        }
+        Err(err) => eval_in_ui(&convert_js("error", &err.into())),
+    }
+}
+
+fn start_convert(id: &str) {
+    let input = CONVERT_FILE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let Some(input) = input else {
+        return;
+    };
+    let Some(target) = convert::choice(&input, id, cfg!(windows)) else {
+        return;
+    };
+    let command = convert::output_path(&input, target, Path::exists)
+        .and_then(|output| convert::command(target, &input, &output));
+    match command {
+        Some(command) => {
+            dictation::send(&command);
+            eval_in_ui(&convert_js("progress", &0.into()));
+        }
+        None => eval_in_ui(&convert_js(
+            "error",
+            &"Bitties can't save next to that file.".into(),
+        )),
+    }
+}
+
+// `convert-progress <0..1>`, `convert-done <output path>` or `convert-error <message>` from the helper.
+fn on_convert_event(stage: &str, text: &str) {
+    match stage {
+        "progress" => {
+            if let Ok(fraction) = text.parse::<f64>() {
+                eval_in_ui(&convert_js("progress", &fraction.clamp(0.0, 1.0).into()));
+            }
+        }
+        "done" => {
+            if let Some(state) = APP_STATE.get()
+                && let Err(err) = state.core.show_item_in_folder(text)
+            {
+                eprintln!("[bitties] couldn't show the converted file: {err}");
+            }
+            let name = Path::new(text)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            eval_in_ui(&convert_js("done", &name.into()));
+        }
+        "error" => eval_in_ui(&convert_js("error", &text.into())),
+        _ => {}
+    }
+}
+
+// `window.bitties.onConvert(stage, detail)`; detail is JSON from Rust, never page input.
+fn convert_js(stage: &str, detail: &serde_json::Value) -> String {
+    format!(
+        "window.bitties?.onConvert({}, {detail});",
+        electrobun::json_string_literal(stage)
+    )
 }
 
 // Clipboard tools report to the Utilities tab: `window.bitties.onClipboard(kind, text)`.
@@ -774,6 +941,49 @@ fn run_tool(tool: Tool) {
         Tool::Pin => dictation::send("pin"),
         Tool::History => dictation::send("history-show"),
         Tool::Markdown => start_markdown(),
+        Tool::Launcher => dictation::send("launcher-show"),
+    }
+}
+
+/// What a launcher row does when it's picked.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Launch {
+    Screenshot(screenshot::Mode),
+    Tool(Tool),
+    Flip(Toggle),
+    Open,
+}
+
+fn launch_action(id: &str) -> Option<Launch> {
+    match id {
+        "area" => Some(Launch::Screenshot(screenshot::Mode::Area)),
+        "window" => Some(Launch::Screenshot(screenshot::Mode::Window)),
+        "open" => Some(Launch::Open),
+        "launcher" => None,
+        _ => Tool::from_id(id)
+            .map(Launch::Tool)
+            .or_else(|| Toggle::from_id(id).map(Launch::Flip)),
+    }
+}
+
+fn launch(id: &str) {
+    match launch_action(id) {
+        Some(Launch::Screenshot(mode)) => start_screenshot(mode),
+        Some(Launch::Tool(tool)) => run_tool(tool),
+        Some(Launch::Flip(toggle)) => {
+            thread::spawn(move || {
+                let flipped = utilities::is_on(toggle).and_then(|on| utilities::set(toggle, !on));
+                if let Err(err) = flipped {
+                    send_utility_error(toggle.id(), &err);
+                }
+                send_utility_states();
+            });
+        }
+        Some(Launch::Open) => {
+            #[cfg(any(target_os = "macos", windows))]
+            show_main_window();
+        }
+        None => {}
     }
 }
 
@@ -798,6 +1008,8 @@ struct HostMessage {
     req: Option<u64>,
     // Setup: the step the page moved to.
     step: Option<u32>,
+    // Volume mixer: an app's new level, 0 to 1.
+    level: Option<f64>,
     #[serde(default)]
     args: serde_json::Value,
 }
@@ -866,6 +1078,22 @@ extern "C" fn webview_event_bridge(_webview_id: u32, message: *const c_char) {
                     let result = keys::handle(&op, &message.args);
                     eval_in_ui(&reply_js("onKeys", req, &result));
                 });
+            }
+        }
+        "mixer-list" => dictation::send("mixer-list"),
+        "mixer-set" => {
+            if let (Some(app), Some(level)) = (message.id.as_deref(), message.level)
+                && let Some(command) = mixer::set_command(app, level)
+            {
+                dictation::send(&command);
+            }
+        }
+        "convert-pick" => {
+            thread::spawn(pick_file_to_convert);
+        }
+        "convert" => {
+            if let Some(id) = message.id {
+                thread::spawn(move || start_convert(&id));
             }
         }
         "sleep-display" => {
@@ -950,6 +1178,19 @@ fn send_utility_states() {
         u64::try_from(ms).ok()
     });
     eval_in_ui(&utility_states_js(&states, until));
+    for command in launcher_state_commands(&states) {
+        dictation::send(&command);
+    }
+}
+
+// The launcher's rows show "On"/"Off" for switches; unreadable ones show nothing.
+fn launcher_state_commands(states: &[(&str, Option<bool>)]) -> Vec<String> {
+    states
+        .iter()
+        .filter_map(|(id, state)| {
+            state.map(|on| format!("launcher-state {id} {}", if on { "on" } else { "off" }))
+        })
+        .collect()
 }
 
 fn send_utility_error(id: &str, err: &str) {
@@ -990,12 +1231,16 @@ fn start_screenshot(mode: screenshot::Mode) {
     }
     notify_ui("started", "");
     thread::spawn(move || {
-        let result = screenshot::capture_to_clipboard(mode, || {
-            // The helper watches the drag or click from here on, so it can scoop the shot into the cursor.
-            dictation::send("capture-start");
-            dictation::send("sound open");
-            dictation::send("nudge-cursor");
-        });
+        let result = screenshot::capture_to_clipboard(
+            mode,
+            || {
+                // The helper watches the drag or click from here on, so it can scoop the shot into the cursor.
+                dictation::send("capture-start");
+                dictation::send("sound open");
+                dictation::send("nudge-cursor");
+            },
+            wait_for_pick,
+        );
         SCREENSHOT_RUNNING.store(false, Ordering::Release);
         match result {
             Ok(screenshot::Outcome::Saved(path)) => {
@@ -1024,6 +1269,22 @@ fn start_screenshot(mode: screenshot::Mode) {
             }
         }
     });
+}
+
+// Opens the helper's drawn picker and waits for its answer; macOS's own picker if the helper can't.
+fn wait_for_pick(command: &str) -> screenshot::Pick {
+    let (reply, answer) = mpsc::channel();
+    *PICK_REPLY.lock().unwrap_or_else(PoisonError::into_inner) = Some(reply);
+    if !dictation::try_send(command) {
+        PICK_REPLY
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        return screenshot::Pick::Unavailable;
+    }
+    answer
+        .recv_timeout(PICK_TIMEOUT)
+        .unwrap_or(screenshot::Pick::Cancelled)
 }
 
 fn start_style_kit() {
@@ -1306,7 +1567,8 @@ mod tests {
         for tool in Tool::ALL {
             assert_eq!(
                 tool.available(),
-                cfg!(not(windows)) || !matches!(tool, Tool::Style | Tool::Markdown),
+                cfg!(not(windows))
+                    || !matches!(tool, Tool::Style | Tool::Markdown | Tool::Launcher),
                 "{tool:?}"
             );
         }
@@ -1325,6 +1587,54 @@ mod tests {
         assert_eq!(Tool::from_helper_event("screenshot-shortcut"), None);
         assert_eq!(Tool::from_helper_event("text-copied"), None);
         assert_eq!(Tool::from_accelerator(super::SCREENSHOT_SHORTCUT), None);
+        assert_eq!(Tool::from_accelerator("Alt+Space"), Some(Tool::Launcher));
+        assert_eq!(
+            Tool::from_helper_event("launcher-shortcut"),
+            Some(Tool::Launcher)
+        );
+    }
+
+    #[test]
+    fn every_launcher_row_maps_to_an_action() {
+        use super::{Launch, Toggle, launch_action};
+        let rows = [
+            ("area", Launch::Screenshot(screenshot::Mode::Area)),
+            ("window", Launch::Screenshot(screenshot::Mode::Window)),
+            ("text", Launch::Tool(Tool::Text)),
+            ("agent", Launch::Tool(Tool::Agent)),
+            ("record", Launch::Tool(Tool::Record)),
+            ("colour", Launch::Tool(Tool::Colour)),
+            ("style", Launch::Tool(Tool::Style)),
+            ("markdown", Launch::Tool(Tool::Markdown)),
+            ("plain", Launch::Tool(Tool::Plain)),
+            ("history", Launch::Tool(Tool::History)),
+            ("pin", Launch::Tool(Tool::Pin)),
+            ("keep-awake", Launch::Flip(Toggle::KeepAwake)),
+            ("dark-mode", Launch::Flip(Toggle::DarkMode)),
+            ("share-safe", Launch::Flip(Toggle::ShareSafe)),
+            ("open", Launch::Open),
+        ];
+        for (id, action) in rows {
+            assert_eq!(launch_action(id), Some(action), "{id}");
+        }
+        assert_eq!(launch_action("launcher"), None, "it doesn't open itself");
+        assert_eq!(launch_action("rm -rf"), None);
+        assert_eq!(launch_action(""), None);
+    }
+
+    #[test]
+    fn launcher_hears_readable_switch_states() {
+        assert_eq!(
+            super::launcher_state_commands(&[
+                ("keep-awake", Some(true)),
+                ("dark-mode", Some(false)),
+                ("share-safe", None),
+            ]),
+            [
+                "launcher-state keep-awake on",
+                "launcher-state dark-mode off"
+            ]
+        );
     }
 
     #[test]
@@ -1477,6 +1787,7 @@ mod tests {
                 op: None,
                 req: None,
                 step: None,
+                level: None,
                 args: serde_json::Value::Null,
             })
         );
@@ -1502,9 +1813,17 @@ mod tests {
                 op: None,
                 req: None,
                 step: None,
+                level: None,
                 args: serde_json::Value::Null,
             })
         );
+    }
+
+    #[test]
+    fn reads_mixer_level_from_host_message() {
+        let message = host(r#"{"action":"mixer-set","id":"com.apple.Music","level":0.25}"#);
+        assert_eq!(message.id.as_deref(), Some("com.apple.Music"));
+        assert_eq!(message.level, Some(0.25));
     }
 
     #[test]
@@ -1587,6 +1906,18 @@ mod tests {
         let raw = r#"{"id":"webviewEvent","type":"message","payload":{"id":1,"eventName":"dom-ready","detail":"views://mainview/index.html"}}"#;
         assert_eq!(parse_host_message(raw), None);
         assert_eq!(parse_host_message("not json"), None);
+    }
+
+    #[test]
+    fn convert_js_passes_json_details() {
+        assert_eq!(
+            super::convert_js("error", &"say \"no\"".into()),
+            r#"window.bitties?.onConvert("error", "say \"no\"");"#
+        );
+        assert_eq!(
+            super::convert_js("progress", &0.5.into()),
+            "window.bitties?.onConvert(\"progress\", 0.5);"
+        );
     }
 
     #[test]

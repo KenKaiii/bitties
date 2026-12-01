@@ -13,16 +13,20 @@ pub struct Prefs {
     pub clean_links: bool,
     pub gif_clips: bool,
     pub clipboard_history: bool,
+    pub shrink_images: bool,
+    pub window_snap: bool,
     #[serde(deserialize_with = "lenient_mode")]
     pub keep_awake_mode: KeepAwakeMode,
 }
 
 /// Wire names shared by the page and the helper's `pref <name> on|off` command.
-pub const NAMES: [&str; 4] = [
+pub const NAMES: [&str; 6] = [
     "tidy-dictation",
     "clean-links",
     "gif-clips",
     "clipboard-history",
+    "shrink-images",
+    "window-snap",
 ];
 
 // A mode from a newer or hand-edited file falls back to the default instead of losing every pref.
@@ -64,6 +68,8 @@ impl Prefs {
             "clean-links" => Some(self.clean_links),
             "gif-clips" => Some(self.gif_clips),
             "clipboard-history" => Some(self.clipboard_history),
+            "shrink-images" => Some(self.shrink_images),
+            "window-snap" => Some(self.window_snap),
             _ => None,
         }
     }
@@ -75,6 +81,8 @@ impl Prefs {
             "clean-links" => &mut self.clean_links,
             "gif-clips" => &mut self.gif_clips,
             "clipboard-history" => &mut self.clipboard_history,
+            "shrink-images" => &mut self.shrink_images,
+            "window-snap" => &mut self.window_snap,
             _ => return false,
         };
         *slot = on;
@@ -120,6 +128,8 @@ mod tests {
             clean_links: false,
             gif_clips: true,
             clipboard_history: true,
+            shrink_images: true,
+            window_snap: false,
             keep_awake_mode: KeepAwakeMode::Hour,
         };
         prefs.save(&path).unwrap();
@@ -155,14 +165,17 @@ mod tests {
     fn set_only_accepts_known_names() {
         let mut prefs = Prefs::default();
         assert!(prefs.set("gif-clips", true));
+        assert!(prefs.set("window-snap", true));
         assert!(!prefs.set("nope", true));
         assert_eq!(
             prefs,
             Prefs {
                 gif_clips: true,
+                window_snap: true,
                 ..Prefs::default()
             }
         );
+        assert_eq!(prefs.get("shrink-images"), Some(false));
         assert_eq!(prefs.get("nope"), None);
     }
 
@@ -178,7 +191,9 @@ mod tests {
                 "pref tidy-dictation off",
                 "pref clean-links on",
                 "pref gif-clips off",
-                "pref clipboard-history off"
+                "pref clipboard-history off",
+                "pref shrink-images off",
+                "pref window-snap off"
             ]
         );
         assert_eq!(
@@ -188,6 +203,8 @@ mod tests {
                 "clean-links": true,
                 "gif-clips": false,
                 "clipboard-history": false,
+                "shrink-images": false,
+                "window-snap": false,
                 "keep-awake-mode": "always"
             })
         );
