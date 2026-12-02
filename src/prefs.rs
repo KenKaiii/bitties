@@ -5,7 +5,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::utilities::KeepAwakeMode;
 
 /// Switches for the capture and clipboard tools; all off until the user turns them on.
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct Prefs {
@@ -17,6 +17,9 @@ pub struct Prefs {
     pub window_snap: bool,
     #[serde(deserialize_with = "lenient_mode")]
     pub keep_awake_mode: KeepAwakeMode,
+    // A speech locale id such as `en_AU`; empty follows the Mac's own language and region.
+    #[serde(deserialize_with = "lenient_language")]
+    pub dictation_language: String,
 }
 
 /// Wire names shared by the page and the helper's `pref <name> on|off` command.
@@ -36,6 +39,25 @@ fn lenient_mode<'de, D: Deserializer<'de>>(deserializer: D) -> Result<KeepAwakeM
     Ok(KeepAwakeMode::from_id(&id).unwrap_or_default())
 }
 
+// A bad language id falls back to the Mac's language instead of losing every pref.
+#[allow(clippy::unnecessary_wraps)]
+fn lenient_language<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let id = String::deserialize(deserializer).unwrap_or_default();
+    Ok(if valid_language(&id) {
+        id
+    } else {
+        String::new()
+    })
+}
+
+/// Locale ids only, so one can't smuggle a second command onto the helper's line.
+pub fn valid_language(id: &str) -> bool {
+    id.len() <= 32
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
 impl Prefs {
     pub fn path(data_dir: &Path) -> PathBuf {
         data_dir.join("prefs.json")
@@ -50,19 +72,19 @@ impl Prefs {
     }
 
     /// Writes to a temp file and renames it, so a crash can't leave half a file.
-    pub fn save(self, path: &Path) -> std::io::Result<()> {
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
         let tmp = path.with_extension("json.tmp");
         std::fs::write(
             &tmp,
-            serde_json::to_vec_pretty(&self).map_err(std::io::Error::other)?,
+            serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?,
         )?;
         std::fs::rename(&tmp, path)
     }
 
-    pub fn get(self, name: &str) -> Option<bool> {
+    pub fn get(&self, name: &str) -> Option<bool> {
         match name {
             "tidy-dictation" => Some(self.tidy_dictation),
             "clean-links" => Some(self.clean_links),
@@ -89,19 +111,36 @@ impl Prefs {
         true
     }
 
-    /// One `pref <name> on|off` line per switch, for the helper.
-    pub fn helper_commands(self) -> Vec<String> {
+    /// False for an id that isn't a locale id, which leaves the prefs untouched.
+    pub fn set_dictation_language(&mut self, id: &str) -> bool {
+        if !valid_language(id) {
+            return false;
+        }
+        id.clone_into(&mut self.dictation_language);
+        true
+    }
+
+    /// The helper's `language <id>` line; a bare `language` follows the Mac.
+    pub fn language_command(&self) -> String {
+        format!("language {}", self.dictation_language)
+            .trim_end()
+            .to_string()
+    }
+
+    /// One `pref <name> on|off` line per switch, then the dictation language, for the helper.
+    pub fn helper_commands(&self) -> Vec<String> {
         NAMES
             .iter()
             .map(|name| {
                 let on = self.get(name).unwrap_or(false);
                 format!("pref {name} {}", if on { "on" } else { "off" })
             })
+            .chain([self.language_command()])
             .collect()
     }
 
-    /// `{"tidy-dictation":false,...,"keep-awake-mode":"always"}` for `window.bitties.onPrefs`.
-    pub fn to_page_json(self) -> serde_json::Value {
+    /// `{"tidy-dictation":false,...,"keep-awake-mode":"always","dictation-language":""}` for `window.bitties.onPrefs`.
+    pub fn to_page_json(&self) -> serde_json::Value {
         let mut map = NAMES
             .iter()
             .map(|name| ((*name).to_string(), self.get(name).unwrap_or(false).into()))
@@ -109,6 +148,10 @@ impl Prefs {
         map.insert(
             "keep-awake-mode".to_string(),
             self.keep_awake_mode.id().into(),
+        );
+        map.insert(
+            "dictation-language".to_string(),
+            self.dictation_language.clone().into(),
         );
         map.into()
     }
@@ -131,6 +174,7 @@ mod tests {
             shrink_images: true,
             window_snap: false,
             keep_awake_mode: KeepAwakeMode::Hour,
+            dictation_language: "fr_FR".to_string(),
         };
         prefs.save(&path).unwrap();
         assert_eq!(Prefs::load(&path), prefs);
@@ -193,7 +237,8 @@ mod tests {
                 "pref gif-clips off",
                 "pref clipboard-history off",
                 "pref shrink-images off",
-                "pref window-snap off"
+                "pref window-snap off",
+                "language"
             ]
         );
         assert_eq!(
@@ -205,8 +250,40 @@ mod tests {
                 "clipboard-history": false,
                 "shrink-images": false,
                 "window-snap": false,
-                "keep-awake-mode": "always"
+                "keep-awake-mode": "always",
+                "dictation-language": ""
             })
         );
+    }
+
+    #[test]
+    fn dictation_language_takes_locale_ids_only() {
+        let mut prefs = Prefs::default();
+        assert!(prefs.set_dictation_language("en_AU"));
+        assert_eq!(prefs.language_command(), "language en_AU");
+        assert!(prefs.set_dictation_language("zh-Hant-TW"));
+        assert!(!prefs.set_dictation_language("en_AU\npref gif-clips on"));
+        assert!(!prefs.set_dictation_language("en AU"));
+        assert_eq!(prefs.dictation_language, "zh-Hant-TW");
+        assert!(prefs.set_dictation_language(""));
+        assert_eq!(prefs.language_command(), "language");
+
+        let dir = std::env::temp_dir().join(format!("bitties-lang-test-{}", std::process::id()));
+        let path = Prefs::path(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            &path,
+            br#"{"tidy_dictation": true, "dictation_language": "en;rm"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            Prefs::load(&path),
+            Prefs {
+                tidy_dictation: true,
+                ..Prefs::default()
+            },
+            "a bad language only resets the language"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

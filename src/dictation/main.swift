@@ -59,6 +59,9 @@ final class Dictation: @unchecked Sendable {
 
     private let engine = AVAudioEngine()
     private var locale = Locale(identifier: "en_US")
+    // The chosen language id ("" follows the Mac), and which prepare() is the latest.
+    private var language: String?
+    private var generation = 0
     private var analyzerFormat: AVAudioFormat?
     private var phase = Phase.idle
     private var session = 0
@@ -73,20 +76,59 @@ final class Dictation: @unchecked Sendable {
     private let meter = LevelMeter()
     private lazy var overlay = WaveOverlay(meter: meter)
 
-    // Picks the user's language and makes sure Apple's on-device speech model is installed.
-    func prepare() async {
-        // The Region setting picks the accent (US English, region Australia hears en_AU), but only
-        // on an exact match: Apple maps English + Germany to South African English.
+    // `language <id>` from Bitties, sent at start and whenever the picker changes; main queue.
+    func setLanguage(_ id: String) {
+        guard id != language else { return }
+        language = id
+        generation += 1
+        let latest = generation
+        Task { await prepare(id, generation: latest) }
+    }
+
+    // The Mac's language, or the Region's accent of it (US English, region Australia hears en_AU), but
+    // only on an exact match: Apple maps English + Germany to South African English.
+    private static func systemLocale(in supported: [Locale]) async -> Locale? {
         let current = Locale.current
-        let regional = await SpeechTranscriber.supportedLocales.first {
+        if let regional = supported.first(where: {
             $0.language.languageCode == current.language.languageCode && $0.region == current.region
+        }) {
+            return regional
         }
-        if let regional {
-            locale = regional
-        } else if let supported = await SpeechTranscriber.supportedLocale(equivalentTo: current) {
-            locale = supported
+        return await SpeechTranscriber.supportedLocale(equivalentTo: current)
+    }
+
+    // Tells the page which languages it can offer, by name in the Mac's own language.
+    private static func reportLanguages(_ supported: [Locale], current: Locale, system: Locale?) {
+        let named = supported
+            .map { $0.identifier }
+            .filter { id in id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") } }
+            .map { ["id": $0, "name": Locale.current.localizedString(forIdentifier: $0) ?? $0] }
+            .sorted { $0["name"]!.localizedStandardCompare($1["name"]!) == .orderedAscending }
+        let state: [String: Any] = [
+            "languages": named,
+            "current": current.identifier,
+            "system": system?.identifier ?? "",
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: state, options: [.sortedKeys]),
+              let text = String(data: data, encoding: .utf8) else { return }
+        emit("languages", ["text": text])
+    }
+
+    // Uses the chosen language (or the Mac's) and makes sure Apple's on-device speech model is installed.
+    private func prepare(_ id: String, generation latest: Int) async {
+        let supported = await SpeechTranscriber.supportedLocales
+        let system = await Self.systemLocale(in: supported)
+        let chosen = id.isEmpty ? nil : supported.first { $0.identifier == id }
+        let switched = await MainActor.run { () -> (previous: Locale, next: Locale)? in
+            guard latest == generation else { return nil }
+            let previous = locale
+            locale = chosen ?? system ?? previous
+            return (previous, locale)
         }
-        let transcriber = makeTranscriber()
+        guard let (previous, next) = switched else { return }
+        Self.reportLanguages(supported, current: next, system: system)
+        let transcriber = makeTranscriber(next)
+        let isLatest = { await MainActor.run { latest == self.generation } }
         do {
             if await AssetInventory.status(forModules: [transcriber]) != .installed,
                let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
@@ -95,12 +137,21 @@ final class Dictation: @unchecked Sendable {
                 try await request.downloadAndInstall()
                 emit("ready")
             }
+            // A newer pick that's still downloading owns the status.
+            guard await isLatest() else { return }
             await MainActor.run { speechModel = "ready" }
+            // Only the language in use keeps its model reserved, so switching never runs out of slots.
+            if previous != next, await AssetInventory.reservedLocales.contains(previous) {
+                _ = await AssetInventory.release(reservedLocale: previous)
+            }
         } catch {
             await MainActor.run { speechModel = "failed" }
             emit("error", ["message": "Couldn't download Apple's speech model: \(error.localizedDescription)"])
         }
-        analyzerFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber])
+        let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber])
+        await MainActor.run {
+            if latest == self.generation { analyzerFormat = format }
+        }
     }
 
     // Listening without fn held: one fn tap finishes, Esc cancels.
@@ -228,8 +279,8 @@ final class Dictation: @unchecked Sendable {
         restoreSystemAudio()
     }
 
-    private func makeTranscriber() -> SpeechTranscriber {
-        SpeechTranscriber(locale: locale, preset: .transcription)
+    private func makeTranscriber(_ locale: Locale? = nil) -> SpeechTranscriber {
+        SpeechTranscriber(locale: locale ?? self.locale, preset: .transcription)
     }
 
     private func finish(text: String, error: Error?, session current: Int, timedOut: Bool = false) {
@@ -1261,7 +1312,6 @@ func showCopied() {
     DispatchQueue.main.asyncAfter(deadline: .now() + ScoopOverlay.pillDelay) { copiedOverlay.show() }
 }
 
-Task { await dictation.prepare() }
 // No prompts at launch: setup asks for each permission once it has explained why (`perm-request`).
 watcher.installWhenAllowed()
 shortcutTap.installWhenAllowed()
@@ -1314,6 +1364,10 @@ Thread.detachNewThread {
             DispatchQueue.main.async { Capture.copyShot(path: path) }
         } else if line == "record-toggle" {
             DispatchQueue.main.async { recorder.toggle() }
+        } else if line == "language" || line.hasPrefix("language ") {
+            // Sent right after launch, so it also starts the first prepare().
+            let id = String(line.dropFirst(8)).trimmingCharacters(in: .whitespaces)
+            DispatchQueue.main.async { dictation.setLanguage(id) }
         } else if line.hasPrefix("pref ") {
             let parts = line.split(separator: " ")
             if parts.count == 3 {

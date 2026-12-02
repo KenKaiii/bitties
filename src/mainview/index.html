@@ -186,6 +186,18 @@
                             <span class="ok-mark" hidden><span class="ok-dot"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 12.5 4 4 8-9"/></svg></span>Done</span>
                         </span>
                     </li>
+                    <li class="setup-row">
+                        <span class="setup-bitty" data-bitty="hum"></span>
+                        <label class="row-text" for="setup-language">
+                            <span class="row-label">Language you'll speak</span>
+                            <span class="row-desc" data-language-desc>Apple's speech model follows it</span>
+                        </label>
+                        <span class="setup-act">
+                            <select class="select select-language" id="setup-language" data-language disabled>
+                                <option value="">Same as Mac</option>
+                            </select>
+                        </span>
+                    </li>
                     <li class="setup-row" data-row="speech">
                         <span class="setup-bitty" data-bitty="hum"></span>
                         <span class="row-text">
@@ -390,6 +402,15 @@
             </div>
 
             <ul class="rows dict-rows">
+                <li class="row" data-mac-only>
+                    <label class="row-text" for="dictation-language">
+                        <span class="row-label">Language</span>
+                        <span class="row-desc" data-language-desc>What you'll speak</span>
+                    </label>
+                    <select class="select select-language" id="dictation-language" data-language disabled>
+                        <option value="">Same as Mac</option>
+                    </select>
+                </li>
                 <li>
                     <label class="row">
                         <span class="row-text">

@@ -40,6 +40,12 @@ interface MixerApp {
 	level: number;
 }
 type Prefs = Record<string, boolean | string>;
+// Apple's speech languages on this Mac, the one in use, and the one "Same as Mac" means.
+interface Languages {
+	languages: { id: string; name: string }[];
+	current: string;
+	system: string;
+}
 interface StyleKit {
 	host: string;
 	fonts: { family: string; weights: string[]; sizes: string[] }[];
@@ -66,6 +72,7 @@ interface BittiesHandlers extends CleanHandlers, KeysHandlers, SetupHandlers {
 	onDictation: (event: DictationEvent, text: string, pasted: boolean) => void;
 	onKeysHeld: (keys: string) => void;
 	onPrefs: (prefs: Prefs) => void;
+	onLanguages: (info: Languages) => void;
 	onStyleKit: (kit: StyleKit) => void;
 	onTidyUnavailable: (reason: string) => void;
 	onClipboard: (event: ClipboardEvent, text: string) => void;
@@ -698,6 +705,66 @@ function setupPrefs(): BittiesHandlers["onPrefs"] {
 	};
 }
 
+// Every dictation language picker (Dictation tab and setup), kept in step with the saved choice.
+function setupLanguages() {
+	const pickers = Array.from(document.querySelectorAll<HTMLSelectElement>("select[data-language]"));
+	const descs = Array.from(document.querySelectorAll<HTMLElement>("[data-language-desc]"));
+	const plainDesc = new Map(descs.map((desc) => [desc, desc.textContent ?? ""]));
+	let saved: string | null = null;
+	let offered = "";
+	let info: Languages | null = null;
+
+	const render = () => {
+		if (info) {
+			const list = info;
+			const key = JSON.stringify([list.languages, list.system]);
+			if (key !== offered) {
+				offered = key;
+				for (const picker of pickers) {
+					picker.replaceChildren(
+						new Option("Same as Mac", ""),
+						...list.languages.map((language) => new Option(language.name, language.id)),
+					);
+				}
+			}
+		}
+		for (const picker of pickers) {
+			picker.value = saved ?? "";
+			// A saved language this Mac no longer offers reads as the Mac's own.
+			if (picker.selectedIndex < 0) picker.value = "";
+			picker.disabled = saved === null || info === null;
+		}
+		// "Same as Mac" names the Mac's language underneath, so the picker itself stays short.
+		const system = info?.languages.find((language) => language.id === info?.system)?.name;
+		for (const desc of descs) {
+			desc.textContent =
+				!saved && system ? `${system}, from your Mac` : (plainDesc.get(desc) ?? "");
+		}
+	};
+
+	for (const picker of pickers) {
+		picker.addEventListener("change", () => {
+			const id = picker.value;
+			// The host echoes the saved prefs back; until then every picker shows the new pick.
+			if (sendToHost({ action: "dictation-language", id })) saved = id;
+			render();
+		});
+	}
+
+	return {
+		onPrefs(prefs: Prefs) {
+			const id = prefs["dictation-language"];
+			if (typeof id !== "string") return;
+			saved = id;
+			render();
+		},
+		onLanguages(next: Languages) {
+			info = next;
+			render();
+		},
+	};
+}
+
 function setupTidyNote(): BittiesHandlers["onTidyUnavailable"] {
 	const note = document.getElementById("tidy-note");
 	const tidy = document.querySelector<HTMLInputElement>('[data-pref="tidy-dictation"]');
@@ -764,6 +831,7 @@ const keys = setupKeys(sendToHost, react);
 const onScreenshot = setupScreenshot();
 const onDictation = setupDictation();
 const onPrefSwitches = setupPrefs();
+const languages = setupLanguages();
 const onClipboard = setupClipboard();
 const onConvert = setupConvert();
 const mixer = setupMixer();
@@ -785,7 +853,9 @@ window.bitties = {
 	onPrefs(prefs) {
 		onPrefSwitches(prefs);
 		utilities.onPrefs(prefs);
+		languages.onPrefs(prefs);
 	},
+	onLanguages: languages.onLanguages,
 	onStyleKit: setupStyleKit(),
 	onTidyUnavailable: setupTidyNote(),
 	...utilities.handlers,

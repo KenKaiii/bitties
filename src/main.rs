@@ -212,6 +212,8 @@ static LAST_STYLE_JS: Mutex<Option<String>> = Mutex::new(None);
 static LAST_TIDY_JS: Mutex<Option<String>> = Mutex::new(None);
 // Latest dictation status, replayed when the page (re)loads after the helper reported it.
 static LAST_DICTATION_JS: Mutex<Option<String>> = Mutex::new(None);
+// The speech languages the helper offers, replayed when the page (re)loads.
+static LAST_LANGUAGES_JS: Mutex<Option<String>> = Mutex::new(None);
 // The file picked for Convert; the page only ever sends back a format id.
 static CONVERT_FILE: Mutex<Option<PathBuf>> = Mutex::new(None);
 static SETUP: Mutex<setup::Setup> = Mutex::new(setup::Setup {
@@ -227,6 +229,7 @@ static PREFS: Mutex<prefs::Prefs> = Mutex::new(prefs::Prefs {
     shrink_images: false,
     window_snap: false,
     keep_awake_mode: utilities::KeepAwakeMode::Always,
+    dictation_language: String::new(),
 });
 
 fn main() {
@@ -387,9 +390,9 @@ fn lock_prefs() -> std::sync::MutexGuard<'static, prefs::Prefs> {
 
 fn load_saved_state(data_dir: &Path) {
     let prefs = prefs::Prefs::load(&prefs::Prefs::path(data_dir));
-    *lock_prefs() = prefs;
     // Nothing is running yet, so this only picks the mode the switch will use.
     let _ = utilities::set_keep_awake_mode(prefs.keep_awake_mode);
+    *lock_prefs() = prefs;
     // A timed Keep awake turns itself off; the page follows.
     utilities::on_keep_awake_end(|| {
         thread::spawn(send_utility_states);
@@ -457,6 +460,14 @@ fn set_pref(name: &str, on: bool) {
         return;
     }
     dictation::send(&format!("pref {name} {}", if on { "on" } else { "off" }));
+    send_prefs();
+}
+
+// The helper switches language (downloading Apple's model for it if needed); the page gets the saved id back.
+fn set_dictation_language(id: &str) {
+    if save_prefs(|prefs| prefs.set_dictation_language(id)) {
+        dictation::send(&lock_prefs().language_command());
+    }
     send_prefs();
 }
 
@@ -555,16 +566,8 @@ fn on_dictation_event(event: &dictation::Event) {
         eval_in_ui(&held_keys_js(&event.text));
         return;
     }
-    if event.kind == "perms" {
-        if let Some(js) = perms_js(&event.text) {
-            eval_in_ui(&js);
-        }
-        return;
-    }
-    if event.kind == "model" {
-        if let Some(js) = model_js(&event.text) {
-            eval_in_ui(&js);
-        }
+    if matches!(event.kind.as_str(), "perms" | "model" | "languages") {
+        on_speech_setup_event(&event.kind, &event.text);
         return;
     }
     let js = dictation_js(event);
@@ -572,6 +575,24 @@ fn on_dictation_event(event: &dictation::Event) {
     *LAST_DICTATION_JS
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = Some(js);
+}
+
+// Permissions, speech model progress and speech languages, for setup and the Dictation tab.
+fn on_speech_setup_event(kind: &str, text: &str) {
+    let js = match kind {
+        "perms" => perms_js(text),
+        "model" => model_js(text),
+        _ => languages_js(text),
+    };
+    let Some(js) = js else {
+        return;
+    };
+    eval_in_ui(&js);
+    if kind == "languages" {
+        *LAST_LANGUAGES_JS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(js);
+    }
 }
 
 // The helper only replaces the link if nothing else was copied since (same changeCount).
@@ -764,6 +785,14 @@ fn perms_js(text: &str) -> Option<String> {
     value
         .is_object()
         .then(|| format!("window.bitties?.onPerms({value});"))
+}
+
+// `{"languages":[{"id","name"}],"current","system"}` from the helper, for the language pickers.
+fn languages_js(text: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    value["languages"]
+        .is_array()
+        .then(|| format!("window.bitties?.onLanguages({value});"))
 }
 
 // Speech model download progress, `<done> <total>` bytes.
@@ -1039,6 +1068,11 @@ extern "C" fn webview_event_bridge(_webview_id: u32, message: *const c_char) {
         "pref-set" => {
             if let (Some(name), Some(on)) = (message.id.as_deref(), message.on) {
                 set_pref(name, on);
+            }
+        }
+        "dictation-language" => {
+            if let Some(id) = message.id.as_deref() {
+                set_dictation_language(id);
             }
         }
         "utilities-refresh" => {
@@ -1390,7 +1424,7 @@ fn copy_swatch(hex: &str) {
 }
 
 fn replay_capture_state() {
-    for slot in [&LAST_STYLE_JS, &LAST_TIDY_JS] {
+    for slot in [&LAST_STYLE_JS, &LAST_TIDY_JS, &LAST_LANGUAGES_JS] {
         let js = slot.lock().unwrap_or_else(PoisonError::into_inner).clone();
         if let Some(js) = js {
             eval_in_ui(&js);
@@ -1668,9 +1702,9 @@ mod tests {
 
     use super::{
         APP_MENU, HostMessage, Tool, app_bundle, dictation, dictation_js, first_press,
-        held_keys_js, is_app_url, model_js, parse_host_message, perms_js, relaunch_args, reply_js,
-        screenshot, screenshot_mode, screenshot_status_js, settings_url, utility_states_js,
-        webview_secret_key,
+        held_keys_js, is_app_url, languages_js, model_js, parse_host_message, perms_js,
+        relaunch_args, reply_js, screenshot, screenshot_mode, screenshot_status_js, settings_url,
+        utility_states_js, webview_secret_key,
     };
     use std::path::Path;
 
@@ -1739,6 +1773,16 @@ mod tests {
         );
         assert_eq!(model_js("10"), None);
         assert_eq!(model_js("a b"), None);
+    }
+
+    #[test]
+    fn languages_only_pass_a_list() {
+        assert_eq!(
+            languages_js(r#"{"languages":[{"id":"en_AU","name":"English (Australia)"}],"current":"en_AU","system":"en_AU"}"#).as_deref(),
+            Some(r#"window.bitties?.onLanguages({"current":"en_AU","languages":[{"id":"en_AU","name":"English (Australia)"}],"system":"en_AU"});"#)
+        );
+        assert_eq!(languages_js(r#"{"current":"en_AU"}"#), None);
+        assert_eq!(languages_js("</script>"), None);
     }
 
     #[test]

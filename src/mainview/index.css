@@ -417,8 +417,18 @@ kbd.down {
 }
 
 /* Screenshot */
+/* Dictation's settings: a divider off the wave, and one between each row. */
 .dict-rows {
 	margin-top: 16px;
+	border-top: 1px solid var(--line);
+}
+
+.dict-rows > li {
+	padding: 10px 0;
+}
+
+.dict-rows > li + li {
+	border-top: 1px solid var(--line);
 }
 
 /* Last page style: swatches copy their hex, fonts show what they were used at. */
@@ -857,6 +867,12 @@ kbd.down {
 
 .select:disabled {
 	opacity: 0.5;
+}
+
+/* A select is as wide as its longest name ("Chinese (Traditional, Hong Kong SAR China)"). */
+.select-language {
+	max-width: 11rem;
+	text-overflow: ellipsis;
 }
 
 .meters {

@@ -425,6 +425,17 @@ export function setupOnboarding(sendToHost: Send) {
 					},
 		);
 		seenPerms = false;
+		window.bitties?.onLanguages({
+			languages: [
+				{ id: "en_AU", name: "English (Australia)" },
+				{ id: "en_US", name: "English (United States)" },
+				{ id: "fr_FR", name: "French (France)" },
+				{ id: "zh_HK", name: "Chinese (Traditional, Hong Kong SAR China)" },
+			],
+			current: "en_AU",
+			system: "en_AU",
+		});
+		window.bitties?.onPrefs({ "dictation-language": "" });
 		const step = Number(params.get("step") ?? 0);
 		show(Number.isFinite(step) ? step : 0);
 	} else {
