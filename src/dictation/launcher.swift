@@ -99,13 +99,20 @@ final class LauncherRowView: NSTableRowView {
 }
 
 // Moving the pointer over a row selects it, so the highlight always shows what Enter or a click runs.
+// No scrollWheel override: one turns off AppKit's responsive (off-main-thread) scrolling.
 final class LauncherTable: NSTableView {
     var onHover: (Int) -> Void = { _ in }
+    // Set while the keyboard or a reload scrolls, so the row under a resting pointer doesn't steal the selection.
+    var scrollingInCode = false
+    private var pointerArea: NSTrackingArea?
 
+    // .inVisibleRect follows scrolling by itself, so the area is added once, not on every scroll step.
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeAlways, .inVisibleRect], owner: self))
+        guard pointerArea == nil else { return }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        pointerArea = area
     }
 
     override func mouseMoved(with event: NSEvent) {
@@ -113,14 +120,28 @@ final class LauncherTable: NSTableView {
     }
 
     // Scrolling under a still pointer moves a new row beneath it.
-    override func scrollWheel(with event: NSEvent) {
-        super.scrollWheel(with: event)
-        guard let window else { return }
+    func followScrolling(in scroll: NSScrollView) {
+        scroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(clipMoved), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+    }
+
+    func scrollInCode(to row: Int) {
+        scrollingInCode = true
+        scrollRowToVisible(row)
+        scrollingInCode = false
+    }
+
+    @objc private func clipMoved(_ notification: Notification) {
+        guard !scrollingInCode, let window else { return }
         hover(at: window.mouseLocationOutsideOfEventStream)
     }
 
     private func hover(at windowPoint: NSPoint) {
-        let row = row(at: convert(windowPoint, from: nil))
+        let point = convert(windowPoint, from: nil)
+        // Rows scrolled out of view still have frames; only what's on screen counts.
+        guard visibleRect.contains(point) else { return }
+        let row = row(at: point)
         if row >= 0 { onHover(row) }
     }
 }
@@ -189,9 +210,10 @@ final class LauncherPanel: NSObject, NSSearchFieldDelegate, NSTableViewDataSourc
     }
 
     func show() {
+        // The panel (and the table's data source) must exist before the first reload selects row 0.
+        panel.setFrameOrigin(HistoryPanel.origin())
         search.stringValue = ""
         reload()
-        panel.setFrameOrigin(HistoryPanel.origin())
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(search)
         Sfx.shared.play(.open)
@@ -252,6 +274,7 @@ final class LauncherPanel: NSObject, NSSearchFieldDelegate, NSTableViewDataSourc
         table.onHover = { [weak self] row in self?.hover(row) }
         let scroll = NSScrollView()
         scroll.documentView = table
+        table.followScrolling(in: scroll)
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
 
@@ -296,7 +319,7 @@ final class LauncherPanel: NSObject, NSSearchFieldDelegate, NSTableViewDataSourc
         armed = letter?.id
         table.reloadData()
         if !shown.isEmpty { table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false) }
-        table.scrollRowToVisible(0)
+        table.scrollInCode(to: 0)
         note.isHidden = !shown.isEmpty
         note.stringValue = "Nothing matches “\(query)”."
         // A lone letter runs unless another key follows within the beat.
@@ -321,7 +344,7 @@ final class LauncherPanel: NSObject, NSSearchFieldDelegate, NSTableViewDataSourc
         disarm()
         let next = min(max(selected + step, 0), shown.count - 1)
         table.selectRowIndexes(IndexSet(integer: next), byExtendingSelection: false)
-        table.scrollRowToVisible(next)
+        table.scrollInCode(to: next)
     }
 
     private func hover(_ row: Int) {
@@ -374,8 +397,13 @@ final class LauncherPanel: NSObject, NSSearchFieldDelegate, NSTableViewDataSourc
         shown.count
     }
 
+    // Reused like the cells, so scrolling doesn't build a new row view for every row it shows.
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-        LauncherRowView()
+        let id = NSUserInterfaceItemIdentifier("launcher-row")
+        if let reused = tableView.makeView(withIdentifier: id, owner: nil) as? LauncherRowView { return reused }
+        let view = LauncherRowView()
+        view.identifier = id
+        return view
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {

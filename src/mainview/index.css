@@ -26,6 +26,8 @@
 	--font: "Bricolage Grotesque", -apple-system, sans-serif;
 	--mono: ui-monospace, "SF Mono", Menlo, monospace;
 	--rail: 28px;
+	--scrollbar: 12px;
+	--scrollbar-gap: 8px;
 	--ease: cubic-bezier(0.2, 0, 0, 1);
 	--fast: 140ms;
 	--med: 200ms;
@@ -73,6 +75,8 @@
 body {
 	display: grid;
 	grid-template-rows: 52px minmax(0, 1fr) auto;
+	/* One column the window's width: a long name trims instead of widening the page. */
+	grid-template-columns: minmax(0, 1fr);
 	height: 100vh;
 	margin: 0;
 	overflow: hidden;
@@ -139,13 +143,6 @@ main {
 	grid-column: 1 / -1;
 }
 
-.head-split {
-	display: flex;
-	justify-content: space-between;
-	align-items: flex-start;
-	gap: 16px;
-}
-
 h1 {
 	margin: 0;
 	font-size: 28px;
@@ -162,6 +159,7 @@ h1 {
 	font-size: 14px;
 	line-height: 20px;
 	font-variant-numeric: tabular-nums;
+	overflow-wrap: anywhere;
 }
 
 /* With nothing to report, a status line describes its tool. */
@@ -416,21 +414,6 @@ kbd.down {
 	-webkit-user-select: text;
 }
 
-/* Screenshot */
-/* Dictation's settings: a divider off the wave, and one between each row. */
-.dict-rows {
-	margin-top: 16px;
-	border-top: 1px solid var(--line);
-}
-
-.dict-rows > li {
-	padding: 10px 0;
-}
-
-.dict-rows > li + li {
-	border-top: 1px solid var(--line);
-}
-
 /* Last page style: swatches copy their hex, fonts show what they were used at. */
 .style-kit {
 	padding-bottom: 12px;
@@ -494,26 +477,11 @@ kbd.down {
 }
 
 /* Dictation */
-.say {
-	display: flex;
-	align-items: center;
-	gap: 12px;
-	margin: 0;
-	font-size: 18px;
-	font-weight: 600;
-}
-
-.say kbd {
-	min-width: 56px;
-	height: 52px;
-	font-size: 22px;
-}
-
 .dict-stage {
 	position: relative;
 	flex: none;
-	height: 168px;
-	margin-top: 32px;
+	height: 72px;
+	margin: 8px 0 12px;
 }
 
 .wave {
@@ -521,12 +489,13 @@ kbd.down {
 	inset: 0;
 	display: flex;
 	align-items: center;
+	justify-content: center;
 	gap: 8px;
 }
 
 .wave span {
 	width: 8px;
-	height: 72px;
+	height: 64px;
 	border-radius: 4px;
 	background: var(--line-strong);
 	transform: scaleY(0.1);
@@ -692,17 +661,7 @@ kbd.down {
 	margin-top: 12px;
 }
 
-/* Last in its section, so it takes no room until there's something to say. */
-.convert-status {
-	min-height: 0;
-	margin-top: 8px;
-}
-
-.convert-status:empty {
-	margin: 0;
-}
-
-/* Sound: one slider per app, filled like the Clean meters. */
+/* Sound: one slider per app. */
 /* Zero base width: a long app name ellipsises instead of widening the whole panel. */
 .mixer-name {
 	flex: 1 1 0;
@@ -761,18 +720,6 @@ kbd.down {
 }
 
 /* Clean */
-.title-row {
-	display: flex;
-	align-items: baseline;
-	gap: 12px;
-}
-
-.clean-level {
-	margin: 0;
-	color: var(--muted);
-	font-size: 14px;
-}
-
 .clean-level[data-level="strained"] {
 	color: var(--accent);
 	font-weight: 600;
@@ -875,35 +822,6 @@ kbd.down {
 	text-overflow: ellipsis;
 }
 
-.meters {
-	display: grid;
-	grid-template-columns: 1fr 1fr;
-	gap: 24px;
-}
-
-.meter {
-	display: flex;
-	flex-direction: column;
-	gap: 8px;
-	min-width: 0;
-}
-
-.meter-text {
-	display: flex;
-	justify-content: space-between;
-	gap: 8px;
-	color: var(--muted);
-	font-size: 13px;
-	line-height: 1.25;
-}
-
-.meter-value {
-	color: var(--ink);
-	font-weight: 600;
-	font-variant-numeric: tabular-nums;
-	white-space: nowrap;
-}
-
 .meter-bar {
 	display: block;
 	width: 100%;
@@ -916,24 +834,11 @@ kbd.down {
 	-webkit-appearance: none;
 }
 
-.meter-bar::-webkit-meter-inner-element {
-	display: block;
-}
-
-.meter-bar::-webkit-meter-bar,
 .meter-bar::-webkit-progress-bar {
 	height: 6px;
 	border: 0;
 	border-radius: 3px;
 	background: var(--wash);
-}
-
-.meter-bar::-webkit-meter-optimum-value,
-.meter-bar::-webkit-meter-suboptimum-value,
-.meter-bar::-webkit-meter-even-less-good-value {
-	border-radius: 3px;
-	background: var(--ink);
-	transition: inline-size var(--med) var(--ease);
 }
 
 .meter-bar::-webkit-progress-value {
@@ -982,9 +887,35 @@ kbd.down {
 .clean-views {
 	flex: 1;
 	min-height: 0;
-	margin: 16px -4px 0;
-	padding: 0 4px;
+	margin: 16px 0 0;
 	overflow-y: auto;
+}
+
+/* Long lists get a real scrollbar track out in the rail, so the bar never sits on a row's
+   size or Ignore. Overlay scrollbars float over content; a styled one takes its own space. */
+.clean-views,
+.keys-list {
+	margin-inline: -4px calc(-1 * (var(--scrollbar) + var(--scrollbar-gap)));
+	padding-inline: 4px var(--scrollbar-gap);
+	scrollbar-gutter: stable;
+}
+
+:is(.clean-views, .keys-list)::-webkit-scrollbar {
+	width: var(--scrollbar);
+}
+
+:is(.clean-views, .keys-list)::-webkit-scrollbar-track {
+	background: transparent;
+}
+
+:is(.clean-views, .keys-list)::-webkit-scrollbar-thumb {
+	border: 3px solid transparent;
+	border-radius: var(--scrollbar);
+	background: var(--line-strong) padding-box;
+}
+
+:is(.clean-views, .keys-list)::-webkit-scrollbar-thumb:hover {
+	background-color: var(--muted);
 }
 
 .clean-list {
@@ -993,25 +924,34 @@ kbd.down {
 	list-style: none;
 }
 
-.clean-group {
-	margin: 16px 0 4px;
-}
-
-.clean-group:first-child {
-	margin-top: 8px;
-}
-
+/* Ignore shares the row's first cell with the size, centred on it however tall the text runs. */
 .clean-row {
-	position: relative;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+}
+
+/* A hairline between rows keeps each item readable in a long list. */
+.clean-row + .clean-row {
+	border-top: 1px solid var(--line);
 }
 
 .clean-check {
 	display: grid;
+	grid-column: 1 / -1;
+	grid-row: 1;
 	grid-template-columns: 20px minmax(0, 1fr) auto;
 	align-items: center;
 	gap: 12px;
 	min-height: 56px;
-	padding: 6px 0;
+	padding: 10px 0;
+}
+
+.clean-check .row-text {
+	gap: 2px;
+}
+
+.clean-check .row-desc {
+	line-height: 1.35;
 }
 
 .clean-check .row-label {
@@ -1035,9 +975,10 @@ kbd.down {
 
 /* Ignore swaps in over the size on hover or keyboard focus, so rows stay one tidy line. */
 .row-ignore {
-	position: absolute;
-	top: 14px;
-	right: 0;
+	grid-column: 2;
+	grid-row: 1;
+	align-self: center;
+	justify-self: end;
 	opacity: 0;
 	transition: opacity var(--fast) var(--ease);
 }
@@ -1057,6 +998,7 @@ kbd.down {
 
 .row-actions {
 	display: flex;
+	grid-column: 1 / -1;
 	flex-wrap: wrap;
 	align-items: center;
 	gap: 8px 12px;
@@ -1111,6 +1053,22 @@ kbd.down {
 
 .check:checked::after {
 	opacity: 1;
+}
+
+/* Some of a group's rows ticked: a dash instead of a tick. */
+.check:indeterminate {
+	border-color: var(--accent);
+	background: var(--accent);
+}
+
+.check:indeterminate::after {
+	top: 8px;
+	left: 4px;
+	width: 9px;
+	height: 0;
+	border-right: 0;
+	opacity: 1;
+	transform: none;
 }
 
 .check:disabled {
@@ -1241,8 +1199,7 @@ kbd.down {
 .keys-list {
 	flex: 1;
 	min-height: 0;
-	margin: 12px -4px 0;
-	padding: 0 4px;
+	margin-block: 12px 0;
 	overflow-y: auto;
 	list-style: none;
 }
@@ -1501,22 +1458,22 @@ kbd.down {
 	transform-origin: 13px 20px;
 }
 
-/* Dock: same paper as the panel, separated by space alone. */
+/* Dock: same paper as the panel, separated by space alone. Four tabs, always labelled. */
 .dock {
-	display: flex;
-	justify-content: space-between;
-	padding: 4px var(--rail) 16px;
+	display: grid;
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+	padding: 4px 16px 12px;
 }
 
 .tab {
 	display: flex;
 	flex-direction: column;
 	align-items: center;
-	gap: 4px;
-	width: 52px;
-	height: 68px;
+	gap: 2px;
+	min-width: 0;
+	height: 64px;
 	margin: 0;
-	padding: 8px 0 0;
+	padding: 6px 0 0;
 	border: 0;
 	border-radius: 12px;
 	background: transparent;
@@ -1528,8 +1485,8 @@ kbd.down {
 }
 
 .tab .bitty {
-	width: 40px;
-	height: 40px;
+	width: 34px;
+	height: 34px;
 	opacity: 0.78;
 }
 
@@ -1540,16 +1497,18 @@ kbd.down {
 .tab[aria-selected="true"] .bitty {
 	--b: var(--accent);
 	opacity: 1;
-	transform: translateY(-4px);
+	transform: translateY(-2px);
 }
 
 .tab-label {
-	opacity: 0;
-	transition: opacity var(--med) var(--ease);
+	color: var(--muted);
+	white-space: nowrap;
+	transition: color var(--med) var(--ease);
 }
 
+.tab:hover .tab-label,
 .tab[aria-selected="true"] .tab-label {
-	opacity: 1;
+	color: var(--ink);
 }
 
 .tab[aria-selected="true"] .b-open {
@@ -1626,7 +1585,6 @@ kbd.down {
 }
 
 .setup-lead {
-	max-width: 36ch;
 	margin: 8px 0 0;
 	color: var(--muted);
 	font-size: 15px;
@@ -1649,7 +1607,7 @@ kbd.down {
 
 /* The intro's seven rows carry no buttons, so they sit tighter and Let's go stays in view. */
 .setup-step[data-step="hi"] .setup-row {
-	min-height: 56px;
+	min-height: 52px;
 }
 
 .setup-row .row-text {
@@ -1658,6 +1616,18 @@ kbd.down {
 
 .setup-row .row-label {
 	font-weight: 600;
+}
+
+/* Setup text stays on one line: the copy is written to fit, and the ellipsis only catches the
+   unexpected (a long language name, a host error). */
+.setup-step h1 {
+	white-space: nowrap;
+}
+
+.setup-step :is(.setup-lead, .row-label, .row-desc, .setup-status, .setup-close) {
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
 }
 
 .setup-bitty {
@@ -1739,7 +1709,9 @@ kbd.down {
 	margin-top: 6px;
 }
 
+/* One line reserved, not the usual two: setup messages are written to fit on one. */
 .setup-status {
+	min-height: 20px;
 	margin-top: 12px;
 }
 
@@ -1750,7 +1722,6 @@ kbd.down {
 }
 
 .setup-close {
-	max-width: 36ch;
 	margin-top: 16px;
 }
 
@@ -1890,7 +1861,7 @@ kbd.down {
 	}
 }
 
-/* A row with more than one control at its end (Keep awake's length and switch). */
+/* A row with more than one control at its end (a volume slider and its value). */
 .row-end {
 	display: flex;
 	flex: none;
@@ -1898,6 +1869,519 @@ kbd.down {
 	gap: 10px;
 }
 
-.say-more {
+/* Icon sprite: drawn once, used by <use href>. */
+.sprite {
+	position: absolute;
+	width: 0;
+	height: 0;
+	overflow: hidden;
+}
+
+/* Home's sub-pages: a way back above the title. */
+.back {
+	display: inline-flex;
+	align-self: flex-start;
+	align-items: center;
+	gap: 4px;
+	min-height: 32px;
+	margin: 0 0 4px -8px;
+	padding: 0 10px 0 2px;
+	border: 0;
+	border-radius: 8px;
+	background: transparent;
+	color: var(--muted);
+	font: inherit;
+	font-size: 14px;
+	font-weight: 600;
+	line-height: 1.25;
+	transition:
+		background-color var(--fast) var(--ease),
+		color var(--fast) var(--ease);
+}
+
+.back:hover {
+	background: var(--wash);
+	color: var(--ink);
+}
+
+/* At the very top of a scrolling page, an outside ring would be clipped. */
+.back:focus-visible {
+	outline-offset: -2px;
+}
+
+/* A title with no status line under it. */
+.head-plain {
+	margin-bottom: 16px;
+}
+
+/* A status that only takes room when there's something to say. */
+.status-tight {
+	min-height: 0;
+	margin-top: 12px;
+}
+
+.status-tight:empty {
+	display: none;
+}
+
+/* Home: one card that needs you, or a quiet "nothing needs you". */
+.needs {
+	min-height: 54px;
+}
+
+.card {
+	border: 1px solid var(--line);
+	border-radius: 14px;
+	background: var(--paper);
+	color: var(--ink);
+}
+
+.nudge {
+	display: grid;
+	grid-template-columns: 32px minmax(0, 1fr) auto 32px;
+	align-items: center;
+	gap: 12px;
+	min-height: 54px;
+	padding: 8px 8px 8px 14px;
+}
+
+.nudge-bitty {
+	--b: var(--accent);
+	width: 32px;
+	height: 32px;
+}
+
+.nudge .nudge-bitty .b-open {
+	opacity: 1;
+}
+
+.nudge .nudge-bitty .b-closed {
+	opacity: 0;
+}
+
+.nudge .nudge-bitty .b-blink {
+	animation: blink 5s infinite;
+}
+
+.nudge-title,
+.all-good-text {
+	margin: 0;
+	font-size: 15px;
+	font-weight: 700;
+	line-height: 1.3;
+}
+
+.label-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 16px;
+	margin-top: 12px;
+}
+
+.label-row .section-label {
+	margin: 0;
+}
+
+.section-gap {
+	margin-top: 16px;
+}
+
+/* Quick switches: big, labelled, the state written in words. */
+.tiles {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: 8px;
+	margin-top: 4px;
+}
+
+.tile {
+	display: grid;
+	grid-template-columns: 20px minmax(0, 1fr);
+	align-items: center;
+	gap: 0 10px;
+	min-height: 56px;
+	margin: 0;
+	padding: 8px 12px;
+	border: 1px solid var(--line);
+	border-radius: 14px;
+	background: var(--paper);
+	color: var(--ink);
+	font: inherit;
+	text-align: left;
+	transition:
+		background-color var(--fast) var(--ease),
+		border-color var(--fast) var(--ease),
+		color var(--fast) var(--ease);
+}
+
+.tile-icon {
+	grid-row: span 2;
+	width: 20px;
+	height: 20px;
+	color: var(--muted);
+}
+
+.tile-name {
+	font-size: 14px;
+	font-weight: 650;
+	line-height: 1.25;
+}
+
+.tile-state {
+	color: var(--muted);
+	font-size: 13px;
+	line-height: 1.3;
+}
+
+.tile[aria-pressed="true"] {
+	border-color: var(--ink);
+	background: var(--ink);
+	color: var(--paper);
+}
+
+.tile[aria-pressed="true"] :is(.tile-icon, .tile-state) {
+	color: var(--paper);
+}
+
+.tile:disabled,
+.tile[aria-disabled="true"] {
+	opacity: 0.6;
+}
+
+.tile:hover:not(:disabled) {
+	border-color: var(--line-strong);
+}
+
+/* Rows that open a sub-page, and lists with a hairline between rows. */
+.list > li + li,
+.nav-rows > li + li {
+	border-top: 1px solid var(--line);
+}
+
+.list > .row,
+.list > li > .row {
+	min-height: 52px;
+	padding: 6px 0;
+}
+
+.nav-row {
+	display: grid;
+	grid-template-columns: 28px minmax(0, 1fr) auto 16px;
+	align-items: center;
+	gap: 12px;
+	width: 100%;
+	min-height: 48px;
+	margin: 0;
+	padding: 6px 4px;
+	border: 0;
+	border-radius: 8px;
+	background: transparent;
+	color: var(--ink);
+	font: inherit;
+	text-align: left;
+	transition: background-color var(--fast) var(--ease);
+}
+
+.nav-row:hover {
+	background: var(--wash);
+}
+
+.nav-bitty {
+	width: 26px;
+	height: 26px;
+}
+
+.nav-row .row-label {
+	font-weight: 650;
+}
+
+.row-meta {
+	color: var(--muted);
+	font-size: 13px;
+	white-space: nowrap;
+}
+
+.chev {
+	width: 16px;
+	height: 16px;
+	color: var(--muted);
+}
+
+/* Capture: four tools you can click, keys shown but never required. */
+.tools {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: 8px;
+}
+
+.tool {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 8px;
+	min-width: 0;
+	margin: 0;
+	padding: 12px 14px;
+	border: 1px solid var(--line);
+	border-radius: 14px;
+	background: var(--paper);
+	color: var(--ink);
+	font: inherit;
+	text-align: left;
+	transition: border-color var(--fast) var(--ease);
+}
+
+.tool:disabled {
+	opacity: 0.6;
+}
+
+.tool:hover:not(:disabled) {
+	border-color: var(--line-strong);
+}
+
+.tool-icon {
+	width: 22px;
+	height: 22px;
+	color: var(--accent);
+}
+
+.tool-name {
+	max-width: 100%;
+	font-weight: 650;
+	line-height: 1.25;
+}
+
+details.more {
 	margin-top: 8px;
+}
+
+.more-summary {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	min-height: 44px;
+	padding: 0 4px;
+	border-radius: 8px;
+	font-weight: 650;
+	list-style: none;
+	transition: background-color var(--fast) var(--ease);
+}
+
+.more-summary::-webkit-details-marker {
+	display: none;
+}
+
+.more-summary:hover {
+	background: var(--wash);
+}
+
+.more-summary .chev {
+	transition: transform var(--med) var(--ease);
+}
+
+details.more[open] .more-summary .chev {
+	transform: rotate(90deg);
+}
+
+.tool-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	width: 100%;
+	min-height: 48px;
+	margin: 0;
+	padding: 6px 4px;
+	border: 0;
+	border-radius: 8px;
+	background: transparent;
+	color: var(--ink);
+	font: inherit;
+	text-align: left;
+	transition: background-color var(--fast) var(--ease);
+}
+
+.tool-row:hover {
+	background: var(--wash);
+}
+
+.tip {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	margin: 12px 0 0;
+	padding: 10px 14px;
+	border-radius: 14px;
+	background: var(--wash);
+	color: var(--ink);
+	font-size: 13px;
+	line-height: 1.4;
+}
+
+.tip-icon {
+	color: var(--muted);
+}
+
+.tip-text {
+	min-width: 0;
+}
+
+.tip .keycaps.small-caps kbd {
+	background: var(--paper);
+}
+
+/* Talk: the key to hold, big, with the live status underneath. */
+.talk-hero {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	text-align: center;
+}
+
+.big-key {
+	min-width: 64px;
+	height: 56px;
+	padding: 0 14px;
+	font-size: 20px;
+	font-weight: 700;
+}
+
+.talk-say {
+	max-width: 100%;
+	margin: 14px 0 0;
+	font-size: 20px;
+	font-weight: 750;
+	line-height: 1.25;
+}
+
+.talk-status {
+	max-width: 320px;
+}
+
+/* Clean up: the ticked total, big, then one line of health. */
+.clean-total {
+	margin: 0;
+	font-size: 40px;
+	font-weight: 800;
+	line-height: 1;
+	letter-spacing: -0.02em;
+	font-variant-numeric: tabular-nums;
+}
+
+.clean-stats {
+	margin: 8px 0 0;
+	color: var(--muted);
+	font-size: 13px;
+	line-height: 1.3;
+	font-variant-numeric: tabular-nums;
+}
+
+.clean-switch {
+	align-self: flex-start;
+	margin-top: 12px;
+}
+
+.keys-bar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	margin-bottom: 12px;
+}
+
+/* Clean up groups: one line per group, its rows indented underneath when opened. */
+.clean-group + .clean-group {
+	border-top: 1px solid var(--line);
+}
+
+.group-row {
+	display: grid;
+	grid-template-columns: 20px minmax(0, 1fr) auto 32px;
+	align-items: center;
+	gap: 12px;
+	min-height: 52px;
+	padding: 6px 0;
+}
+
+.group-name {
+	min-width: 0;
+	font-weight: 600;
+}
+
+.group-name .row-meta {
+	font-weight: 400;
+}
+
+.expand-chev {
+	transition: transform var(--med) var(--ease);
+}
+
+.expand[aria-expanded="true"] .expand-chev {
+	transform: rotate(90deg);
+}
+
+.group-items {
+	margin: 0 0 8px 32px;
+	border-top: 1px dashed var(--line);
+}
+
+.group-items .clean-check {
+	min-height: 48px;
+	padding: 6px 0;
+}
+
+.all-good {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	min-height: 54px;
+	padding: 10px 14px;
+}
+
+.all-good .tick {
+	display: grid;
+	flex: none;
+	place-items: center;
+	width: 28px;
+	height: 28px;
+	border-radius: 50%;
+	background: var(--ok);
+	color: var(--ok-ink);
+}
+
+.all-good .tick .icon {
+	width: 16px;
+	height: 16px;
+	stroke-width: 2.5;
+}
+
+.all-good-text {
+	font-size: 14px;
+	font-weight: 600;
+}
+
+/* One line per piece of static text: long values trim (full text in the tooltip) instead of
+   wrapping. Status and error lines are left to wrap so nothing that matters is cut off. */
+main
+	> .panel:not(.setup)
+	:is(
+		h1,
+		.row-label,
+		.row-desc,
+		.row-note,
+		.tile-name,
+		.tile-state,
+		.tool-name,
+		.nudge-title,
+		.all-good-text,
+		.tip-text,
+		.talk-say,
+		.clean-stats,
+		.group-name,
+		.section-label
+	) {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }

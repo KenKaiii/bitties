@@ -1,387 +1,249 @@
 {
-  "features": [
-    {
-      "id": "screenshot",
-      "name": "Screenshot",
-      "area": "Capture",
-      "say": "Drags an area or picks a window with a hand-drawn picker and puts the shot on the clipboard.",
-      "files": [
-        "src/screenshot.rs",
-        "src/dictation/picker.swift",
-        "src/dictation/sketch.swift",
-        "src/win/capture.rs",
-        "src/win/select.rs",
-        "src/win/sketch.rs",
-        "src/win/draw.rs"
-      ],
-      "links": [
-        "agent-shot",
-        "screen-text"
-      ]
-    },
-    {
-      "id": "screen-text",
-      "name": "Copy Screen Text",
-      "area": "Capture",
-      "say": "Reads the text or QR code link in a dragged area and copies it.",
-      "files": [
-        "src/win/capture.rs"
-      ],
-      "links": [
-        "screenshot"
-      ]
-    },
-    {
-      "id": "agent-shot",
-      "name": "Agent Shot",
-      "area": "Capture",
-      "say": "Copies an area as both image and file path for Claude Code or Codex, and lets you add a spoken note to it.",
-      "files": [
-        "src/dictation/capture.swift"
-      ],
-      "links": [
-        "screenshot",
-        "dictation"
-      ]
-    },
-    {
-      "id": "screen-record",
-      "name": "Screen Recording",
-      "area": "Capture",
-      "say": "Records a dragged area to an MP4 or GIF and puts the clip on the clipboard.",
-      "files": [
-        "src/dictation/recorder.swift",
-        "src/win/recorder.rs"
-      ],
-      "links": [
-        "screenshot"
-      ]
-    },
-    {
-      "id": "colour-picker",
-      "name": "Colour Picker",
-      "area": "Capture",
-      "say": "Freezes the screen under a magnifying loupe and copies the clicked pixel's hex colour.",
-      "files": [
-        "src/dictation/loupe.swift",
-        "src/win/colour.rs"
-      ],
-      "links": [
-        "screenshot"
-      ]
-    },
-    {
-      "id": "pin-image",
-      "name": "Pin Image",
-      "area": "Capture",
-      "say": "Floats the copied picture on top of every window so you can keep it in view.",
-      "files": [
-        "src/dictation/pin.swift",
-        "src/win/pin.rs"
-      ],
-      "links": [
-        "screenshot"
-      ]
-    },
-    {
-      "id": "style-kit",
-      "name": "Page Style Kit",
-      "area": "Capture",
-      "say": "Copies the fonts and colours of the front browser tab as CSS variables.",
-      "files": [
-        "src/webstyle.rs"
-      ],
-      "links": []
-    },
-    {
-      "id": "page-markdown",
-      "name": "Page as Markdown",
-      "area": "Capture",
-      "say": "Copies the front browser tab, or its selection, as clean Markdown.",
-      "files": [
-        "src/pagemd.rs"
-      ],
-      "links": [
-        "style-kit"
-      ]
-    },
-    {
-      "id": "clean-links",
-      "name": "Clean Copied Links",
-      "area": "Clipboard",
-      "say": "Strips tracking parameters and unwraps redirect links as you copy them.",
-      "files": [
-        "src/links.rs",
-        "src/dictation/clipboard.swift"
-      ],
-      "links": [
-        "plain-paste",
-        "shrink-images"
-      ]
-    },
-    {
-      "id": "plain-paste",
-      "name": "Paste as Plain Text",
-      "area": "Clipboard",
-      "say": "Pastes what's on the clipboard without its formatting, then puts the formatting back.",
-      "files": [
-        "src/win/clipboard.rs"
-      ],
-      "links": [
-        "clean-links"
-      ]
-    },
-    {
-      "id": "clipboard-history",
-      "name": "Clipboard History",
-      "area": "Clipboard",
-      "say": "Remembers your last 50 copies in memory and lets you search and paste them from a popup.",
-      "files": [
-        "src/dictation/history.swift",
-        "src/win/history.rs"
-      ],
-      "links": [
-        "clean-links"
-      ]
-    },
-    {
-      "id": "shrink-images",
-      "name": "Shrink Copied Images",
-      "area": "Clipboard",
-      "say": "Makes copied pictures smaller as you copy them, keeping a PNG for apps that need one.",
-      "files": [
-        "src/shrink.rs",
-        "src/dictation/shrink.swift",
-        "src/win/shrink.rs"
-      ],
-      "links": [
-        "clean-links",
-        "file-convert"
-      ]
-    },
-    {
-      "id": "file-convert",
-      "name": "Convert a File",
-      "area": "Clipboard",
-      "say": "Turns a picked image, video or sound file into another format next to the original.",
-      "files": [
-        "src/convert.rs",
-        "src/dictation/convert.swift"
-      ],
-      "links": [
-        "shrink-images"
-      ]
-    },
-    {
-      "id": "dictation",
-      "name": "Dictation",
-      "area": "Voice & Sound",
-      "say": "Hold fn (or Ctrl+Win) and talk; your words are transcribed on-device and pasted where your cursor is.",
-      "files": [
-        "src/dictation.rs",
-        "src/win/dictate.rs",
-        "src/win/audio.rs",
-        "src/win/resample.rs",
-        "src/win/model.rs",
-        "src/win/manifest.rs"
-      ],
-      "links": [
-        "hands-free",
-        "tidy-dictation",
-        "agent-shot"
-      ]
-    },
-    {
-      "id": "hands-free",
-      "name": "Hands-free Dictation",
-      "area": "Voice & Sound",
-      "say": "Double-tap the dictation key to talk without holding it, and tap once to finish.",
-      "files": [
-        "src/handsfree.rs"
-      ],
-      "links": [
-        "dictation"
-      ]
-    },
-    {
-      "id": "tidy-dictation",
-      "name": "Tidy Up Speech",
-      "area": "Voice & Sound",
-      "say": "Removes filler words and turns spoken punctuation and corrections into clean text before pasting.",
-      "files": [
-        "src/tidy_rules.rs",
-        "src/dictation/tidy.swift"
-      ],
-      "links": [
-        "dictation"
-      ]
-    },
-    {
-      "id": "sound-mixer",
-      "name": "Volume Mixer",
-      "area": "Voice & Sound",
-      "say": "Gives every app playing sound its own volume slider.",
-      "files": [
-        "src/mixer.rs",
-        "src/dictation/mixer.swift",
-        "src/win/mixer.rs"
-      ],
-      "links": []
-    },
-    {
-      "id": "switches",
-      "name": "Quick Switches",
-      "area": "System",
-      "say": "One-click switches for Keep awake, Dark mode, hidden files, desktop icons, Dock auto-hide and Share-safe mode for screen sharing.",
-      "files": [
-        "src/utilities.rs",
-        "src/prefs.rs"
-      ],
-      "links": [
-        "window-snap",
-        "clean",
-        "api-keys"
-      ]
-    },
-    {
-      "id": "window-snap",
-      "name": "Window Snapping",
-      "area": "System",
-      "say": "Moves the front window to a half, the full screen or the centre with Ctrl+Option keys.",
-      "files": [
-        "src/dictation/snap.swift"
-      ],
-      "links": [
-        "switches"
-      ]
-    },
-    {
-      "id": "clean",
-      "name": "Clean Leftovers",
-      "area": "System",
-      "say": "Finds forgotten dev servers, idle agent sessions, Docker containers and Ollama models and closes the ones you confirm.",
-      "files": [
-        "src/clean/app.rs",
-        "src/clean/actions.rs",
-        "src/clean/sampler.rs",
-        "src/clean/services.rs",
-        "src/clean/docker_activity.rs",
-        "src/clean/engine/",
-        "src/clean/platform/",
-        "src/clean/log.rs",
-        "src/clean/settings.rs",
-        "src/clean/mod.rs",
-        "src/mainview/clean.ts"
-      ],
-      "links": [
-        "deep-clean",
-        "health-alerts",
-        "switches"
-      ]
-    },
-    {
-      "id": "deep-clean",
-      "name": "Deep Clean",
-      "area": "System",
-      "say": "Finds old package caches, build folders and Xcode leftovers on disk and clears the ones you pick.",
-      "files": [
-        "src/clean/deepclean.rs"
-      ],
-      "links": [
-        "clean"
-      ]
-    },
-    {
-      "id": "health-alerts",
-      "name": "Health Alerts",
-      "area": "System",
-      "say": "Warns about low memory, heat, a maxed-out CPU or a leaking app, and shows what's working the fan.",
-      "files": [
-        "src/clean/alerts.rs",
-        "src/clean/trends.rs"
-      ],
-      "links": [
-        "clean"
-      ]
-    },
-    {
-      "id": "api-keys",
-      "name": "API Keys",
-      "area": "System",
-      "say": "Saves your own and your clients' API keys in the Keychain or Credential Manager and copies them safely.",
-      "files": [
-        "src/keys.rs",
-        "src/mainview/keys.ts"
-      ],
-      "links": [
-        "switches"
-      ]
-    },
-    {
-      "id": "setup",
-      "name": "First-run Setup",
-      "area": "App",
-      "say": "Walks you through permissions, clashing shortcuts and the speech model on first launch.",
-      "files": [
-        "src/setup.rs",
-        "src/dictation/setup.swift",
-        "src/mainview/onboarding.ts"
-      ],
-      "links": [
-        "dictation",
-        "screenshot"
-      ]
-    },
-    {
-      "id": "launcher",
-      "name": "Launcher",
-      "area": "App",
-      "say": "Option+Space opens a searchable palette by the cursor that runs any Bitties action.",
-      "files": [
-        "src/dictation/launcher.swift"
-      ],
-      "links": [
-        "screenshot",
-        "switches",
-        "clipboard-history"
-      ]
-    },
-    {
-      "id": "hotkeys",
-      "name": "Global Hotkeys",
-      "area": "App",
-      "say": "Catches Bitties' shortcuts system-wide and keeps the front app from acting on them too.",
-      "files": [
-        "src/win/keyboard.rs"
-      ],
-      "links": [
-        "screenshot",
-        "dictation",
-        "launcher"
-      ]
-    },
-    {
-      "id": "tray",
-      "name": "Tray Icon",
-      "area": "App",
-      "say": "Keeps Bitties running in the notification area with Open and Quit when the window closes.",
-      "files": [
-        "src/win/tray.rs",
-        "src/win/ico.rs"
-      ],
-      "links": []
-    }
-  ],
-  "hubs": [
-    "src/main.rs",
-    "src/mainview/index.ts",
-    "src/dictation/main.swift",
-    "src/win/mod.rs"
-  ],
-  "ignore": [
-    "design/",
-    ".cottontail-tmp/",
-    "scripts/",
-    "icon.iconset/"
-  ]
+	"features": [
+		{
+			"id": "screenshot",
+			"name": "Screenshot",
+			"area": "Capture",
+			"say": "Drags an area or picks a window with a hand-drawn picker and puts the shot on the clipboard.",
+			"files": [
+				"src/screenshot.rs",
+				"src/dictation/picker.swift",
+				"src/dictation/sketch.swift",
+				"src/win/capture.rs",
+				"src/win/select.rs",
+				"src/win/sketch.rs",
+				"src/win/draw.rs"
+			],
+			"links": ["agent-shot", "screen-text"]
+		},
+		{
+			"id": "screen-text",
+			"name": "Copy Screen Text",
+			"area": "Capture",
+			"say": "Reads the text or QR code link in a dragged area and copies it.",
+			"files": ["src/win/capture.rs"],
+			"links": ["screenshot"]
+		},
+		{
+			"id": "agent-shot",
+			"name": "Agent Shot",
+			"area": "Capture",
+			"say": "Copies an area as both image and file path for Claude Code or Codex, and lets you add a spoken note to it.",
+			"files": ["src/dictation/capture.swift"],
+			"links": ["screenshot", "dictation"]
+		},
+		{
+			"id": "screen-record",
+			"name": "Screen Recording",
+			"area": "Capture",
+			"say": "Records a dragged area to an MP4 or GIF and puts the clip on the clipboard.",
+			"files": ["src/dictation/recorder.swift", "src/win/recorder.rs"],
+			"links": ["screenshot"]
+		},
+		{
+			"id": "colour-picker",
+			"name": "Colour Picker",
+			"area": "Capture",
+			"say": "Freezes the screen under a magnifying loupe and copies the clicked pixel's hex colour.",
+			"files": ["src/dictation/loupe.swift", "src/win/colour.rs"],
+			"links": ["screenshot"]
+		},
+		{
+			"id": "pin-image",
+			"name": "Pin Image",
+			"area": "Capture",
+			"say": "Floats the copied picture on top of every window so you can keep it in view.",
+			"files": ["src/dictation/pin.swift", "src/win/pin.rs"],
+			"links": ["screenshot"]
+		},
+		{
+			"id": "style-kit",
+			"name": "Page Style Kit",
+			"area": "Capture",
+			"say": "Copies the fonts and colours of the front browser tab as CSS variables.",
+			"files": ["src/webstyle.rs"],
+			"links": []
+		},
+		{
+			"id": "page-markdown",
+			"name": "Page as Markdown",
+			"area": "Capture",
+			"say": "Copies the front browser tab, or its selection, as clean Markdown.",
+			"files": ["src/pagemd.rs"],
+			"links": ["style-kit"]
+		},
+		{
+			"id": "clean-links",
+			"name": "Clean Copied Links",
+			"area": "Clipboard",
+			"say": "Strips tracking parameters and unwraps redirect links as you copy them.",
+			"files": ["src/links.rs", "src/dictation/clipboard.swift"],
+			"links": ["plain-paste", "shrink-images"]
+		},
+		{
+			"id": "plain-paste",
+			"name": "Paste as Plain Text",
+			"area": "Clipboard",
+			"say": "Pastes what's on the clipboard without its formatting, then puts the formatting back.",
+			"files": ["src/win/clipboard.rs"],
+			"links": ["clean-links"]
+		},
+		{
+			"id": "clipboard-history",
+			"name": "Clipboard History",
+			"area": "Clipboard",
+			"say": "Remembers your last 50 copies in memory and lets you search and paste them from a popup.",
+			"files": ["src/dictation/history.swift", "src/win/history.rs"],
+			"links": ["clean-links"]
+		},
+		{
+			"id": "shrink-images",
+			"name": "Shrink Copied Images",
+			"area": "Clipboard",
+			"say": "Makes copied pictures smaller as you copy them, keeping a PNG for apps that need one.",
+			"files": ["src/shrink.rs", "src/dictation/shrink.swift", "src/win/shrink.rs"],
+			"links": ["clean-links", "file-convert"]
+		},
+		{
+			"id": "file-convert",
+			"name": "Convert a File",
+			"area": "Clipboard",
+			"say": "Turns a picked image, video or sound file into another format next to the original.",
+			"files": ["src/convert.rs", "src/dictation/convert.swift"],
+			"links": ["shrink-images"]
+		},
+		{
+			"id": "dictation",
+			"name": "Dictation",
+			"area": "Voice & Sound",
+			"say": "Hold fn (or Ctrl+Win) and talk; your words are transcribed on-device and pasted where your cursor is.",
+			"files": [
+				"src/dictation.rs",
+				"src/win/dictate.rs",
+				"src/win/audio.rs",
+				"src/win/resample.rs",
+				"src/win/model.rs",
+				"src/win/manifest.rs"
+			],
+			"links": ["hands-free", "tidy-dictation", "agent-shot"]
+		},
+		{
+			"id": "hands-free",
+			"name": "Hands-free Dictation",
+			"area": "Voice & Sound",
+			"say": "Double-tap the dictation key to talk without holding it, and tap once to finish.",
+			"files": ["src/handsfree.rs"],
+			"links": ["dictation"]
+		},
+		{
+			"id": "tidy-dictation",
+			"name": "Tidy Up Speech",
+			"area": "Voice & Sound",
+			"say": "Removes filler words and turns spoken punctuation and corrections into clean text before pasting.",
+			"files": ["src/tidy_rules.rs", "src/dictation/tidy.swift"],
+			"links": ["dictation"]
+		},
+		{
+			"id": "sound-mixer",
+			"name": "Volume Mixer",
+			"area": "Voice & Sound",
+			"say": "Gives every app playing sound its own volume slider.",
+			"files": ["src/mixer.rs", "src/dictation/mixer.swift", "src/win/mixer.rs"],
+			"links": []
+		},
+		{
+			"id": "switches",
+			"name": "Quick Switches",
+			"area": "System",
+			"say": "One-click switches for Keep awake, Dark mode, hidden files, desktop icons, Dock auto-hide and Share-safe mode for screen sharing.",
+			"files": ["src/utilities.rs", "src/prefs.rs"],
+			"links": ["window-snap", "clean", "api-keys"]
+		},
+		{
+			"id": "window-snap",
+			"name": "Window Snapping",
+			"area": "System",
+			"say": "Moves the front window to a half, the full screen or the centre with Ctrl+Option keys.",
+			"files": ["src/dictation/snap.swift"],
+			"links": ["switches"]
+		},
+		{
+			"id": "clean",
+			"name": "Clean Leftovers",
+			"area": "System",
+			"say": "Finds forgotten dev servers, idle agent sessions, Docker containers and Ollama models and closes the ones you confirm.",
+			"files": [
+				"src/clean/app.rs",
+				"src/clean/actions.rs",
+				"src/clean/sampler.rs",
+				"src/clean/services.rs",
+				"src/clean/docker_activity.rs",
+				"src/clean/engine/",
+				"src/clean/platform/",
+				"src/clean/log.rs",
+				"src/clean/settings.rs",
+				"src/clean/mod.rs",
+				"src/mainview/clean.ts"
+			],
+			"links": ["deep-clean", "health-alerts", "switches"]
+		},
+		{
+			"id": "deep-clean",
+			"name": "Deep Clean",
+			"area": "System",
+			"say": "Finds old package caches, build folders and Xcode leftovers on disk and clears the ones you pick.",
+			"files": ["src/clean/deepclean.rs"],
+			"links": ["clean"]
+		},
+		{
+			"id": "health-alerts",
+			"name": "Health Alerts",
+			"area": "System",
+			"say": "Warns about low memory, heat, a maxed-out CPU or a leaking app, and shows what's working the fan.",
+			"files": ["src/clean/alerts.rs", "src/clean/trends.rs"],
+			"links": ["clean"]
+		},
+		{
+			"id": "api-keys",
+			"name": "API Keys",
+			"area": "System",
+			"say": "Saves your own and your clients' API keys in the Keychain or Credential Manager and copies them safely.",
+			"files": ["src/keys.rs", "src/mainview/keys.ts"],
+			"links": ["switches"]
+		},
+		{
+			"id": "setup",
+			"name": "First-run Setup",
+			"area": "App",
+			"say": "Walks you through permissions, clashing shortcuts and the speech model on first launch.",
+			"files": ["src/setup.rs", "src/dictation/setup.swift", "src/mainview/onboarding.ts"],
+			"links": ["dictation", "screenshot"]
+		},
+		{
+			"id": "launcher",
+			"name": "Launcher",
+			"area": "App",
+			"say": "Option+Space opens a searchable palette by the cursor that runs any Bitties action.",
+			"files": ["src/dictation/launcher.swift"],
+			"links": ["screenshot", "switches", "clipboard-history"]
+		},
+		{
+			"id": "hotkeys",
+			"name": "Global Hotkeys",
+			"area": "App",
+			"say": "Catches Bitties' shortcuts system-wide and keeps the front app from acting on them too.",
+			"files": ["src/win/keyboard.rs"],
+			"links": ["screenshot", "dictation", "launcher"]
+		},
+		{
+			"id": "tray",
+			"name": "Tray Icon",
+			"area": "App",
+			"say": "Keeps Bitties running in the notification area with Open and Quit when the window closes.",
+			"files": ["src/win/tray.rs", "src/win/ico.rs"],
+			"links": []
+		}
+	],
+	"hubs": ["src/main.rs", "src/mainview/index.ts", "src/dictation/main.swift", "src/win/mod.rs"],
+	"ignore": ["design/", ".cottontail-tmp/", "scripts/", "icon.iconset/"]
 }

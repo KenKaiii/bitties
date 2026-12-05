@@ -1,4 +1,4 @@
-// Clean tab: the page side of Butters' engine (src/clean). Rows are only ever acted on by the
+// Clean up tab: the page side of Butters' engine (src/clean). Rows are only ever acted on by the
 // opaque id the latest scan gave them; the Rust side re-checks everything before closing.
 
 type Level = "smooth" | "busy" | "strained";
@@ -95,6 +95,21 @@ const MB = 1024 * 1024;
 const GB = 1024 * MB;
 const NO_BRIDGE = "Can't reach the app. Try restarting Bitties.";
 
+// Running rows grouped the way people think of them; anything else counts as an app.
+const RUNNING_GROUPS: { title: string; kinds: string[] }[] = [
+	{ title: "Docker containers", kinds: ["docker_container"] },
+	{ title: "Docker images and cache", kinds: ["docker_disk"] },
+	{ title: "AI models", kinds: ["ollama_model", "local_model"] },
+	{ title: "Dev servers", kinds: ["dev_server", "watcher", "language_server"] },
+	{ title: "MCP servers", kinds: ["mcp_server"] },
+	{ title: "Agent sessions", kinds: ["agent_session"] },
+	{ title: "Apps", kinds: [] },
+];
+
+function runningGroup(kind: string): string {
+	return RUNNING_GROUPS.find((group) => group.kinds.includes(kind))?.title ?? "Apps";
+}
+
 const CATEGORY_TITLES: Record<DeepCategory, string> = {
 	caches: "Package caches",
 	projects: "Old project builds",
@@ -117,6 +132,28 @@ function el<K extends keyof HTMLElementTagNameMap>(
 	if (className) node.className = className;
 	if (text !== undefined) node.textContent = text;
 	return node;
+}
+
+// One line of text; the full text stays reachable as a tooltip when it's cut short.
+function oneLine<K extends keyof HTMLElementTagNameMap>(
+	tag: K,
+	className: string,
+	text: string,
+): HTMLElementTagNameMap[K] {
+	const node = el(tag, className, text);
+	node.title = text;
+	return node;
+}
+
+function chevron(): SVGSVGElement {
+	const ns = "http://www.w3.org/2000/svg";
+	const svg = document.createElementNS(ns, "svg");
+	svg.setAttribute("class", "icon chev expand-chev");
+	svg.setAttribute("aria-hidden", "true");
+	const use = document.createElementNS(ns, "use");
+	use.setAttribute("href", "#i-chev");
+	svg.append(use);
+	return svg;
 }
 
 function byId<T extends HTMLElement>(id: string): T {
@@ -162,10 +199,8 @@ export function setupClean(send: Send, react: React = () => {}) {
 	}
 
 	const levelText = byId("clean-level");
-	const memValue = byId("meter-mem-value");
-	const memBar = byId<HTMLMeterElement>("meter-mem");
-	const cpuValue = byId("meter-cpu-value");
-	const cpuBar = byId<HTMLMeterElement>("meter-cpu");
+	const statsLine = byId("clean-stats");
+	const totalText = byId("clean-total");
 	const segments = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-clean-view]"));
 	const runningView = byId("clean-running");
 	const diskView = byId("clean-disk");
@@ -183,7 +218,7 @@ export function setupClean(send: Send, react: React = () => {}) {
 	const deepStep = byId("deep-step");
 	const deepBar = byId<HTMLProgressElement>("deep-bar");
 	const deepEmpty = byId("deep-empty");
-	const deepList = byId("deep-list");
+	const deepList = byId<HTMLUListElement>("deep-list");
 	const deepRescan = byId<HTMLButtonElement>("deep-rescan");
 	const alertsSwitch = byId<HTMLInputElement>("clean-alerts");
 	const daysSelect = byId<HTMLSelectElement>("clean-days");
@@ -208,6 +243,10 @@ export function setupClean(send: Send, react: React = () => {}) {
 	const runningOutcomes = new Map<string, Outcome>();
 	const forceArmed = new Set<string>();
 	const timers: number[] = [];
+	// Open groups ("running:Apps"), and the rows whose outcome already opened theirs.
+	const expanded = new Set<string>();
+	const autoOpened = new Set<string>();
+	let groupIds = 0;
 
 	const show = (text: string, tone: Tone = "neutral") => {
 		status.textContent = text;
@@ -228,73 +267,177 @@ export function setupClean(send: Send, react: React = () => {}) {
 		ticked: boolean,
 		size: string,
 		onToggle: (on: boolean) => void,
-	): { item: HTMLLIElement; text: HTMLSpanElement; actions: HTMLDivElement } {
+		lead = "",
+	): { item: HTMLLIElement; actions: HTMLDivElement } {
 		const item = el("li", "clean-row");
 		const label = el("label", "clean-check");
 		const box = el("input", "check");
 		box.type = "checkbox";
 		box.checked = ticked;
 		box.disabled = busy();
+		box.setAttribute("data-focus", `row:${row.key}`);
 		box.addEventListener("change", () => onToggle(box.checked));
 		const text = el("span", "row-text");
-		text.append(el("span", "row-label", row.title));
-		const desc = [row.reason, row.detail].filter(Boolean).join(" · ");
-		if (desc) text.append(el("span", "row-desc", desc));
-		if (row.note) text.append(el("span", "row-note", row.note));
+		text.append(oneLine("span", "row-label", row.title));
+		const desc = [lead, row.reason, row.detail].filter(Boolean).join(" · ");
+		if (desc) text.append(oneLine("span", "row-desc", desc));
+		if (row.note) text.append(oneLine("span", "row-note", row.note));
 		label.append(box, text, el("span", "row-size", size));
 		const actions = el("div", "row-actions");
 		item.append(label, actions);
-		return { item, text, actions };
+		return { item, actions };
+	}
+
+	// A group line: tick all or some (indeterminate), name and count, total size, and a chevron
+	// that shows the rows. A group with a new outcome in it opens by itself, so failures show.
+	function checkGroup<T extends Suggestion>(
+		key: string,
+		title: string,
+		rows: T[],
+		size: string,
+		ticked: (row: T) => boolean,
+		outcomeKeys: string[],
+		onToggle: (on: boolean) => void,
+	): { group: HTMLLIElement; items: HTMLUListElement; sync: () => void } {
+		for (const rowKey of outcomeKeys) {
+			if (autoOpened.has(rowKey)) continue;
+			autoOpened.add(rowKey);
+			expanded.add(key);
+		}
+		const id = `clean-group-${groupIds++}`;
+		const group = el("li", "clean-group");
+		const head = el("div", "group-row");
+		const box = el("input", "check");
+		box.type = "checkbox";
+		box.id = id;
+		box.disabled = busy();
+		box.setAttribute("data-focus", `group:${key}`);
+		const sync = () => {
+			const count = rows.filter(ticked).length;
+			box.checked = count === rows.length;
+			box.indeterminate = count > 0 && count < rows.length;
+		};
+		sync();
+		box.addEventListener("change", () => onToggle(box.checked));
+		const name = el("label", "group-name");
+		name.htmlFor = id;
+		name.title = `${title} · ${rows.length}`;
+		name.append(el("span", "row-label", title), el("span", "row-meta", ` · ${rows.length}`));
+		const open = expanded.has(key);
+		const toggle = el("button", "icon-button expand");
+		toggle.type = "button";
+		toggle.setAttribute("aria-expanded", String(open));
+		toggle.setAttribute("aria-controls", `${id}-items`);
+		toggle.setAttribute("aria-label", `Show ${title}`);
+		toggle.setAttribute("data-focus", `expand:${key}`);
+		toggle.append(chevron());
+		const items = el("ul", "clean-list group-items");
+		items.id = `${id}-items`;
+		items.hidden = !open;
+		toggle.addEventListener("click", () => {
+			const next = toggle.getAttribute("aria-expanded") !== "true";
+			toggle.setAttribute("aria-expanded", String(next));
+			items.hidden = !next;
+			if (next) expanded.add(key);
+			else expanded.delete(key);
+		});
+		head.append(box, name, el("span", "row-size", size), toggle);
+		group.append(head, items);
+		return { group, items, sync };
+	}
+
+	// Lists are rebuilt on every scan; whatever had focus gets it back.
+	function keepFocus(list: HTMLElement, render: () => void) {
+		const active = document.activeElement;
+		const focusKey = active && list.contains(active) ? active.getAttribute("data-focus") : null;
+		render();
+		if (!focusKey) return;
+		for (const node of list.querySelectorAll<HTMLElement>("[data-focus]")) {
+			if (node.getAttribute("data-focus") === focusKey) {
+				node.focus();
+				break;
+			}
+		}
+	}
+
+	// Rows whose outcome is gone may open their group again next time.
+	function forgetOutcomes(prefix: string, live: Set<string>) {
+		for (const key of autoOpened) {
+			if (key.startsWith(prefix) && !live.has(key)) autoOpened.delete(key);
+		}
+	}
+
+	function runningItem(row: Suggestion, sync: () => void): HTMLLIElement {
+		const size = row.disk > 0 ? bytes(row.disk) : bytes(row.memory);
+		const { item, actions } = checkRow(row, runningTicked(row), size, (on) => {
+			runningChoice.set(row.key, on);
+			sync();
+			resetConfirm();
+			updateFooter();
+		});
+		const outcome = runningOutcomes.get(row.key);
+		if (outcome) {
+			const tone = outcome.status === "still_running" ? "neutral" : "error";
+			const message = el("span", "row-outcome", outcome.message);
+			message.setAttribute("data-tone", tone);
+			actions.append(message);
+		}
+		const canForce =
+			!row.polite || outcome?.status === "needs_force" || outcome?.status === "still_running";
+		if (canForce && outcome) {
+			const armed = forceArmed.has(row.key);
+			const force = el("button", "secondary small", armed ? "Confirm force close" : "Force close");
+			force.type = "button";
+			force.disabled = closing;
+			force.setAttribute("data-focus", `force:${row.key}`);
+			if (armed) force.setAttribute("data-tone", "error");
+			force.addEventListener("click", () => forceClose(row, force));
+			force.addEventListener("blur", () => {
+				if (forceArmed.delete(row.key)) {
+					force.textContent = "Force close";
+					force.removeAttribute("data-tone");
+				}
+			});
+			actions.append(force);
+		}
+		const ignore = el("button", "link small row-ignore", "Ignore");
+		ignore.type = "button";
+		ignore.disabled = closing;
+		ignore.setAttribute("data-focus", `ignore:${row.key}`);
+		ignore.setAttribute("aria-label", `Ignore ${row.title} from now on`);
+		ignore.addEventListener("click", () => ignoreRow(row, "running"));
+		item.append(ignore);
+		return item;
 	}
 
 	function renderRunning() {
 		const rows = runningRows();
 		const keys = new Set(rows.map((r) => r.key));
 		for (const key of runningOutcomes.keys()) if (!keys.has(key)) runningOutcomes.delete(key);
-		runningList.replaceChildren();
-		for (const row of rows) {
-			const size = row.disk > 0 ? bytes(row.disk) : bytes(row.memory);
-			const { item, actions } = checkRow(row, runningTicked(row), size, (on) => {
-				runningChoice.set(row.key, on);
-				resetConfirm();
-				updateFooter();
-			});
-			const outcome = runningOutcomes.get(row.key);
-			if (outcome) {
-				const tone = outcome.status === "still_running" ? "neutral" : "error";
-				const message = el("span", "row-outcome", outcome.message);
-				message.setAttribute("data-tone", tone);
-				actions.append(message);
-			}
-			const canForce =
-				!row.polite || outcome?.status === "needs_force" || outcome?.status === "still_running";
-			if (canForce && outcome) {
-				const armed = forceArmed.has(row.key);
-				const force = el(
-					"button",
-					"secondary small",
-					armed ? "Confirm force close" : "Force close",
+		forgetOutcomes("running:", new Set([...runningOutcomes.keys()].map((k) => `running:${k}`)));
+		keepFocus(runningList, () => {
+			runningList.replaceChildren();
+			for (const { title } of RUNNING_GROUPS) {
+				const groupRows = rows.filter((row) => runningGroup(row.kind) === title);
+				if (!groupRows.length) continue;
+				const size = groupRows.reduce((sum, r) => sum + (r.disk > 0 ? r.disk : r.memory), 0);
+				const { group, items, sync } = checkGroup(
+					`running:${title}`,
+					title,
+					groupRows,
+					bytes(size),
+					runningTicked,
+					groupRows.filter((r) => runningOutcomes.has(r.key)).map((r) => `running:${r.key}`),
+					(on) => {
+						for (const row of groupRows) runningChoice.set(row.key, on);
+						resetConfirm();
+						renderRunning();
+					},
 				);
-				force.type = "button";
-				force.disabled = closing;
-				if (armed) force.setAttribute("data-tone", "error");
-				force.addEventListener("click", () => forceClose(row, force));
-				force.addEventListener("blur", () => {
-					if (forceArmed.delete(row.key)) {
-						force.textContent = "Force close";
-						force.removeAttribute("data-tone");
-					}
-				});
-				actions.append(force);
+				for (const row of groupRows) items.append(runningItem(row, sync));
+				runningList.append(group);
 			}
-			const ignore = el("button", "link small row-ignore", "Ignore");
-			ignore.type = "button";
-			ignore.disabled = closing;
-			ignore.setAttribute("aria-label", `Ignore ${row.title} from now on`);
-			ignore.addEventListener("click", () => ignoreRow(row, "running"));
-			item.append(ignore);
-			runningList.append(item);
-		}
+		});
 		runningEmpty.hidden = rows.length > 0;
 		runningEmpty.textContent = scan
 			? "Nothing left over. Everything running looks in use."
@@ -312,7 +455,7 @@ export function setupClean(send: Send, react: React = () => {}) {
 			const item = el("li", "clean-row");
 			const line = el("div", "clean-check");
 			const text = el("span", "row-text");
-			text.append(el("span", "row-label", p.title), el("span", "row-desc", p.reason));
+			text.append(oneLine("span", "row-label", p.title), oneLine("span", "row-desc", p.reason));
 			line.append(text, el("span", "row-size", bytes(p.memory)));
 			item.append(line);
 			protectedList.append(item);
@@ -335,7 +478,6 @@ export function setupClean(send: Send, react: React = () => {}) {
 			setMeter(deepBar, run.keys.length ? run.done / run.keys.length : 0);
 		}
 		deepRescan.hidden = !d?.supported || deepBusy();
-		deepList.replaceChildren();
 		if (!d) {
 			deepEmpty.hidden = false;
 			deepEmpty.textContent = "Looking at your disk…";
@@ -346,42 +488,62 @@ export function setupClean(send: Send, react: React = () => {}) {
 			deepEmpty.hidden = d.rows.length > 0 || d.scanning;
 			deepEmpty.textContent = "Nothing worth cleaning right now.";
 		}
-		for (const category of Object.keys(CATEGORY_TITLES) as DeepCategory[]) {
-			const rows = d?.rows.filter((r) => r.category === category) ?? [];
-			if (!rows.length) continue;
-			const heading = el("h2", "section-label clean-group", CATEGORY_TITLES[category]);
-			const list = el("ul", "clean-list");
-			list.setAttribute("aria-label", CATEGORY_TITLES[category]);
-			for (const row of rows) {
-				const size = `${row.upTo ? "up to " : ""}${bytes(row.disk)}`;
-				const { text, item, actions } = checkRow(row, deepTicked(row), size, (on) => {
-					deepChoice.set(row.key, on);
-					resetConfirm();
-					updateFooter();
-				});
-				text.append(
-					el(
-						"span",
-						"row-desc",
-						row.removal === "trash" ? "Goes to the Trash" : "Deleted, rebuilds when needed",
-					),
+		const outcomes = d?.outcomes ?? {};
+		forgetOutcomes("disk:", new Set(Object.keys(outcomes).map((k) => `disk:${k}`)));
+		keepFocus(deepList, () => {
+			deepList.replaceChildren();
+			for (const category of Object.keys(CATEGORY_TITLES) as DeepCategory[]) {
+				const rows = d?.rows.filter((r) => r.category === category) ?? [];
+				if (!rows.length) continue;
+				const title = CATEGORY_TITLES[category];
+				const upTo = rows.some((r) => r.upTo) ? "up to " : "";
+				const size = rows.reduce((sum, r) => sum + r.disk, 0);
+				const { group, items, sync } = checkGroup(
+					`disk:${category}`,
+					title,
+					rows,
+					`${upTo}${bytes(size)}`,
+					deepTicked,
+					rows.filter((r) => outcomes[r.key]).map((r) => `disk:${r.key}`),
+					(on) => {
+						for (const row of rows) deepChoice.set(row.key, on);
+						resetConfirm();
+						renderDeep();
+					},
 				);
-				const outcome = d?.outcomes[row.key];
-				if (outcome) {
-					const message = el("span", "row-outcome", outcome.message);
-					message.setAttribute("data-tone", "error");
-					actions.append(message);
+				for (const row of rows) {
+					const rowSize = `${row.upTo ? "up to " : ""}${bytes(row.disk)}`;
+					const lead = row.removal === "trash" ? "To the Trash" : "Rebuilds when needed";
+					const { item, actions } = checkRow(
+						row,
+						deepTicked(row),
+						rowSize,
+						(on) => {
+							deepChoice.set(row.key, on);
+							sync();
+							resetConfirm();
+							updateFooter();
+						},
+						lead,
+					);
+					const outcome = outcomes[row.key];
+					if (outcome) {
+						const message = el("span", "row-outcome", outcome.message);
+						message.setAttribute("data-tone", "error");
+						actions.append(message);
+					}
+					const ignore = el("button", "link small row-ignore", "Ignore");
+					ignore.type = "button";
+					ignore.disabled = deepBusy();
+					ignore.setAttribute("data-focus", `ignore:${row.key}`);
+					ignore.setAttribute("aria-label", `Ignore ${row.title} from now on`);
+					ignore.addEventListener("click", () => ignoreRow(row, "disk"));
+					item.append(ignore);
+					items.append(item);
 				}
-				const ignore = el("button", "link small row-ignore", "Ignore");
-				ignore.type = "button";
-				ignore.disabled = deepBusy();
-				ignore.setAttribute("aria-label", `Ignore ${row.title} from now on`);
-				ignore.addEventListener("click", () => ignoreRow(row, "disk"));
-				item.append(ignore);
-				list.append(item);
+				deepList.append(group);
 			}
-			deepList.append(heading, list);
-		}
+		});
 		const done = d?.lastClean;
 		if (done && !run) {
 			const total = done.cleared + done.trashed;
@@ -397,25 +559,29 @@ export function setupClean(send: Send, react: React = () => {}) {
 		if (view === "running") {
 			const ticked = runningRows().filter(runningTicked);
 			const total = ticked.reduce((sum, s) => sum + s.memory + s.disk, 0);
+			totalText.textContent = bytes(total);
 			goButton.disabled = closing || ticked.length === 0;
 			goButton.textContent = closing
 				? "Closing…"
 				: confirming
 					? `Yes, close ${ticked.length}`
-					: ticked.length
-						? `Close ${ticked.length}, free ${bytes(total)}`
-						: "Nothing ticked";
+					: !ticked.length
+						? "Nothing ticked"
+						: total > 0
+							? `Free ${bytes(total)}`
+							: `Close ${ticked.length}`;
 		} else {
 			const ticked = (deep?.rows ?? []).filter(deepTicked);
 			const total = ticked.reduce((sum, r) => sum + r.disk, 0);
 			const upTo = ticked.some((r) => r.upTo) ? "up to " : "";
+			totalText.textContent = `${upTo}${bytes(total)}`;
 			goButton.disabled = deepBusy() || ticked.length === 0;
 			goButton.textContent = deep?.cleaning
 				? "Cleaning…"
 				: confirming
 					? `Yes, clean ${ticked.length}`
 					: ticked.length
-						? `Clean ${ticked.length}, free ${upTo}${bytes(total)}`
+						? `Free ${upTo}${bytes(total)}`
 						: "Nothing ticked";
 		}
 	}
@@ -428,11 +594,8 @@ export function setupClean(send: Send, react: React = () => {}) {
 	}
 
 	function renderStats(stats: Stats, level: Level) {
-		const mem = stats.memTotal > 0 ? stats.memUsed / stats.memTotal : 0;
-		memValue.textContent = `${bytes(stats.memUsed)} of ${bytes(stats.memTotal)}`;
-		setMeter(memBar, mem);
-		cpuValue.textContent = `${Math.round(stats.cpu)}%`;
-		setMeter(cpuBar, stats.cpu / 100);
+		const mem = stats.memTotal > 0 ? Math.round((stats.memUsed / stats.memTotal) * 100) : 0;
+		const cpu = Math.round(stats.cpu);
 		const hot = stats.thermal === "serious" || stats.thermal === "critical";
 		levelText.textContent = hot
 			? "Running hot"
@@ -442,6 +605,8 @@ export function setupClean(send: Send, react: React = () => {}) {
 					? "Busy"
 					: "Running smooth";
 		levelText.setAttribute("data-level", hot ? "strained" : level);
+		statsLine.replaceChildren(levelText, ` · Memory ${mem}% · CPU ${cpu}%`);
+		statsLine.title = `${levelText.textContent} · Memory ${bytes(stats.memUsed)} of ${bytes(stats.memTotal)} · CPU ${cpu}%`;
 	}
 
 	// One request at a time touches the lists, so ids never change under a close.
@@ -495,8 +660,8 @@ export function setupClean(send: Send, react: React = () => {}) {
 					const line = el("div", "clean-check");
 					const text = el("span", "row-text");
 					text.append(
-						el("span", "row-label", c.label),
-						el("span", "row-desc", `Peak ${Math.round(c.peak)}% of a core`),
+						oneLine("span", "row-label", c.label),
+						oneLine("span", "row-desc", `Peak ${Math.round(c.peak)}% of a core`),
 					);
 					line.append(text, el("span", "row-size", `${Math.round(c.avg)}% avg`));
 					item.append(line);
@@ -794,6 +959,29 @@ export function setupClean(send: Send, react: React = () => {}) {
 		);
 	}
 
+	// Home's card: what Clean would free right now with its own pre-ticks, from one scan and
+	// the cached services list.
+	function peek(): Promise<{ total: number; text: string } | null> {
+		if (closing || confirming) return Promise.resolve(null);
+		return queue(() => request<ScanResult>("scan"))
+			.then((result) => {
+				scan = result;
+				renderStats(result.stats, result.level);
+				return queue(() => request<ServicesResult | null>("services", { cached: true })).catch(
+					() => null,
+				);
+			})
+			.then((cached) => {
+				if (cached) services = cached;
+				renderRunning();
+				const total = runningRows()
+					.filter(runningTicked)
+					.reduce((sum, s) => sum + s.memory + s.disk, 0);
+				return { total, text: bytes(total) };
+			})
+			.catch(() => null);
+	}
+
 	const handlers: CleanHandlers = {
 		onClean(req, ok, result) {
 			const waiting = pending.get(req);
@@ -810,5 +998,5 @@ export function setupClean(send: Send, react: React = () => {}) {
 		},
 	};
 
-	return { setVisible, handlers };
+	return { setVisible, peek, handlers };
 }

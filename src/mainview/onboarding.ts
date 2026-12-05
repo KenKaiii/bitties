@@ -53,9 +53,11 @@ export function setupOnboarding(sendToHost: Send) {
 	const tried = { talk: false, shot: false };
 	const send: Send = preview ? (message) => fakeHost(message) : sendToHost;
 
-	// Each row's bitty is a copy of the dock's, so there's one drawing of each.
+	// Each row's bitty is a copy of the dock's or a Home row's, so there's one drawing of each.
 	for (const slot of document.querySelectorAll<HTMLElement>(".setup-bitty")) {
-		const art = document.querySelector(`.tab .bitty-${slot.getAttribute("data-bitty")}`);
+		const art = document.querySelector(
+			`:is(.tab, .nav-row) .bitty-${slot.getAttribute("data-bitty")}`,
+		);
 		if (art) slot.append(art.cloneNode(true));
 	}
 
@@ -127,7 +129,7 @@ export function setupOnboarding(sendToHost: Send) {
 		setOk(screen, perms.screen === "allowed");
 		if (perms.screen === "relaunch") {
 			button(screen, "Reopen");
-			setDesc(screen, "Switched on. Reopen Bitties to finish.");
+			setDesc(screen, "Reopen Bitties to finish");
 		} else if (perms.screen === "checking") {
 			button(screen, "Checking…", true);
 		} else {
@@ -136,7 +138,7 @@ export function setupOnboarding(sendToHost: Send) {
 		const mic = rowEl("mic");
 		setOk(mic, perms.mic === "allowed");
 		button(mic, perms.mic === "denied" ? "Open Settings" : "Allow");
-		if (perms.mic === "denied") setDesc(mic, "Switched off. Turn it on in Settings.");
+		if (perms.mic === "denied") setDesc(mic, "Off. Turn it on in Settings.");
 		if (allOk()) status("All set.");
 	};
 
@@ -154,8 +156,8 @@ export function setupOnboarding(sendToHost: Send) {
 				setDesc(
 					row,
 					id === "screenshots"
-						? "Didn't take. Turn them off in Keyboard Shortcuts › Screenshots."
-						: "Didn't take. Set “Press globe key to” Do Nothing.",
+						? "Didn't take. Turn them off in Settings."
+						: "Didn't take. Change it in Settings.",
 				);
 			}
 		}
@@ -164,9 +166,9 @@ export function setupOnboarding(sendToHost: Send) {
 		setDesc(
 			speech,
 			perms.speech === "preparing"
-				? "Downloading, just once. Carry on meanwhile."
+				? "Downloading once. Carry on."
 				: perms.speech === "failed"
-					? "Download failed. Retries next launch."
+					? "Failed. Retries next launch."
 					: perms.speech === "ready"
 						? "On this Mac, ready to go"
 						: "Checking…",
@@ -181,7 +183,7 @@ export function setupOnboarding(sendToHost: Send) {
 			perms.mic === "allowed"
 				? `Used only while you hold ${words.hold}`
 				: perms.mic === "denied"
-					? "Off. Allow mic access for desktop apps."
+					? "Off. Allow desktop apps the mic."
 					: "Checking…",
 		);
 		const model = rowEl("model");
@@ -198,7 +200,7 @@ export function setupOnboarding(sendToHost: Send) {
 			);
 		} else if (perms.speech === "failed") {
 			button(model, "Try again");
-			setDesc(model, "Download stopped. Try again to resume.");
+			setDesc(model, "Stopped. Try again to resume.");
 		} else if (perms.speech === "ready") {
 			setDesc(model, "On this PC, ready to go");
 		} else {
@@ -287,7 +289,7 @@ export function setupOnboarding(sendToHost: Send) {
 				send({ action: "relaunch" });
 				// A bare dev binary can't reopen itself.
 				window.setTimeout(() => {
-					if (at >= 0) status("Quit Bitties with ⌘Q and open it again to finish.");
+					if (at >= 0) status("Quit with ⌘Q and reopen to finish.");
 				}, 3000);
 				return;
 			}
@@ -296,11 +298,7 @@ export function setupOnboarding(sendToHost: Send) {
 				return;
 			}
 			send({ action: "perm-open", id: row });
-			status(
-				row === "mic"
-					? "Settings is open. Switch Bitties on under Microphone."
-					: "Settings is open. Switch Bitties on.",
-			);
+			status("Settings is open. Switch Bitties on.");
 		} else if (name === "shortcuts") {
 			fixedAt[row] = Date.now();
 			button(rowEl(row), "Fixing…", true);
@@ -367,11 +365,11 @@ export function setupOnboarding(sendToHost: Send) {
 		if (event === "done" && text.trim()) {
 			tried.talk = true;
 			const flat = text.replace(/\s+/g, " ").trim();
-			setDesc(row, `Heard “${flat.length > 40 ? `${flat.slice(0, 39)}…` : flat}”`);
+			setDesc(row, `Heard “${flat.length > 24 ? `${flat.slice(0, 23)}…` : flat}”`);
 			seenPerms = true;
 			setOk(row, true);
 		} else if (event === "empty" || event === "error") {
-			setDesc(row, text || `Didn't catch that. Hold ${words.hold} a little longer.`);
+			setDesc(row, text || `Didn't catch that. Hold ${words.hold} longer.`);
 		}
 	};
 	const onScreenshot = (state: string) => {

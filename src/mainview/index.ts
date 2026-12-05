@@ -105,7 +105,7 @@ function statusLine(element: HTMLElement) {
 type React = (kind: string, className: string, ms: number) => void;
 
 const react: React = (kind, className, ms) => {
-	const bitty = document.querySelector<SVGElement>(`.tab .bitty-${kind}`);
+	const bitty = document.querySelector<SVGElement>(`:is(.tab, .nav-row) .bitty-${kind}`);
 	if (!bitty) return;
 	bitty.classList.remove(className);
 	// Restart the animation when the same reaction fires twice in a row.
@@ -122,23 +122,30 @@ function flash() {
 	overlay.classList.add("on");
 }
 
-function setupTabs(onSelect: (panelId: string) => void) {
-	const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+const NO_BRIDGE = "Can't reach the app. Try restarting Bitties.";
 
-	const select = (next: HTMLButtonElement) => {
+// Tabs and Home's sub-pages share one switch: a sub-page keeps its parent's tab selected.
+function setupPanels(onShow: (panelId: string) => void) {
+	const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+	const panels = Array.from(document.querySelectorAll<HTMLElement>("main > .panel:not(.setup)"));
+	const selectedTab = () => tabs.find((tab) => tab.getAttribute("aria-selected") === "true");
+
+	const showPanel = (id: string) => {
+		const target = document.getElementById(id);
+		if (!target) return;
+		const parent = target.getAttribute("data-parent") ?? id;
+		for (const panel of panels) panel.hidden = panel !== target;
 		for (const tab of tabs) {
-			const selected = tab === next;
+			const selected = tab.getAttribute("aria-controls") === parent;
 			tab.setAttribute("aria-selected", String(selected));
 			tab.tabIndex = selected ? 0 : -1;
-			const panelId = tab.getAttribute("aria-controls");
-			const panel = panelId ? document.getElementById(panelId) : null;
-			if (panel) panel.hidden = !selected;
-			if (selected && panelId) onSelect(panelId);
 		}
+		target.scrollTop = 0;
+		onShow(id);
 	};
 
 	tabs.forEach((tab, index) => {
-		tab.addEventListener("click", () => select(tab));
+		tab.addEventListener("click", () => showPanel(tab.getAttribute("aria-controls") ?? ""));
 		tab.addEventListener("keydown", (event) => {
 			const target =
 				event.key === "ArrowRight"
@@ -154,14 +161,37 @@ function setupTabs(onSelect: (panelId: string) => void) {
 			event.preventDefault();
 			const next = tabs[target];
 			if (next) {
-				select(next);
+				showPanel(next.getAttribute("aria-controls") ?? "");
 				next.focus();
 			}
 		});
 	});
 
-	const first = tabs[0];
-	if (first) select(first);
+	for (const opener of document.querySelectorAll<HTMLElement>("[data-show]")) {
+		opener.addEventListener("click", () => {
+			const id = opener.getAttribute("data-show") ?? "";
+			showPanel(id);
+			const back = document.getElementById(id)?.querySelector<HTMLElement>("[data-back]");
+			(back ?? selectedTab())?.focus();
+		});
+	}
+
+	for (const back of document.querySelectorAll<HTMLElement>("[data-back]")) {
+		back.addEventListener("click", () => {
+			const page = back.closest<HTMLElement>(".panel");
+			const parent = page?.getAttribute("data-parent");
+			if (!page || !parent) return;
+			showPanel(parent);
+			const opener = document
+				.getElementById(parent)
+				?.querySelector<HTMLElement>(`[data-show="${page.id}"]`);
+			(opener ?? selectedTab())?.focus();
+		});
+	}
+
+	const first = tabs[0]?.getAttribute("aria-controls");
+	if (first) showPanel(first);
+	return showPanel;
 }
 
 // ⇧⌘4 drags an area, ⇧⌘5 picks a window (Ctrl on Windows).
@@ -232,10 +262,19 @@ function setupScreenshot(): BittiesHandlers["onScreenshot"] {
 
 	const takeScreenshot = (mode: "area" | "window" = "area") => {
 		if (!sendToHost({ action: "screenshot", mode })) {
-			show("Can't reach the app. Try restarting Bitties.", "error");
+			show(NO_BRIDGE, "error");
 		}
 	};
 	button.addEventListener("click", () => takeScreenshot("area"));
+	for (const shot of document.querySelectorAll<HTMLElement>("[data-shot]")) {
+		shot.addEventListener("click", () => takeScreenshot("window"));
+	}
+	for (const tool of document.querySelectorAll<HTMLElement>("[data-tool]")) {
+		tool.addEventListener("click", () => {
+			const id = tool.getAttribute("data-tool");
+			if (id && !sendToHost({ action: "tool", id })) show(NO_BRIDGE, "error");
+		});
+	}
 
 	// The global shortcuts only see keys sent to other apps, so handle them here while Bitties is in front.
 	document.addEventListener("keydown", (event) => {
@@ -286,46 +325,79 @@ function setupScreenshot(): BittiesHandlers["onScreenshot"] {
 }
 
 function setupUtilities() {
-	const panel = document.getElementById("panel-utilities");
-	const status = document.getElementById("utilities-status");
+	const statuses = ["utilities-status", "switches-status"]
+		.map((id) => document.getElementById(id))
+		.filter((element): element is HTMLElement => element !== null)
+		.map(statusLine);
 	const sleepButton = document.getElementById("sleep-display") as HTMLButtonElement | null;
-	const switches = Array.from(document.querySelectorAll<HTMLInputElement>("[data-utility]"));
+	const switches = Array.from(document.querySelectorAll<HTMLInputElement>("input[data-utility]"));
+	// Home's quick-switch tiles: toggle buttons for the same utilities.
+	const tiles = Array.from(document.querySelectorAll<HTMLButtonElement>("button[data-utility]"));
 	const awakeMode = document.getElementById("keep-awake-mode") as HTMLSelectElement | null;
 	const awakeDesc = document.getElementById("keep-awake-desc");
-	const show = status ? statusLine(status) : () => {};
+	const show = (text: string, tone: Tone = "neutral") => {
+		for (const line of statuses) line(text, tone);
+	};
 	let awakeUntil: number | null = null;
 	// Share-safe holds Keep awake's length until it ends.
 	let shareSafeOn = false;
+	// A tile waiting for the host's answer ignores more clicks but keeps keyboard focus.
+	const pending = new Set<HTMLButtonElement>();
+	const time = (ms: number) =>
+		new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+	const tileOn = (tile: HTMLButtonElement) => tile.getAttribute("aria-pressed") === "true";
+	// A tile says its state in words: "Off", "Until 14:30", "While agents work".
+	const paintTile = (tile: HTMLButtonElement) => {
+		const state = tile.querySelector<HTMLElement>(".tile-state");
+		if (!state) return;
+		const on = tileOn(tile);
+		const text = !on
+			? "Off"
+			: tile.getAttribute("data-utility") === "keep-awake"
+				? awakeUntil !== null
+					? `Until ${time(awakeUntil)}`
+					: awakeMode?.value === "agents"
+						? "While agents work"
+						: "On"
+				: (state.getAttribute("data-on") ?? "On");
+		state.textContent = text;
+		state.title = text;
+	};
+	const setTile = (tile: HTMLButtonElement, on: boolean) => {
+		tile.setAttribute("aria-pressed", String(on));
+		paintTile(tile);
+	};
 	// "Until 14:30" while a timed Keep awake runs; otherwise what the chosen length means.
 	const describeAwake = () => {
-		if (!awakeDesc) return;
-		const time = (ms: number) =>
-			new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-		awakeDesc.textContent =
-			awakeUntil !== null
-				? `Until ${time(awakeUntil)}`
-				: awakeMode?.value === "agents"
-					? "While an agent is busy"
-					: awakeMode?.value === "always"
-						? "While Bitties is open"
-						: "Turns itself off";
+		if (awakeDesc) {
+			awakeDesc.textContent =
+				awakeUntil !== null
+					? `Until ${time(awakeUntil)}`
+					: awakeMode?.value === "agents"
+						? "While an agent is busy"
+						: awakeMode?.value === "always"
+							? "While Bitties is open"
+							: "Turns itself off";
+		}
+		for (const tile of tiles)
+			if (tile.getAttribute("data-utility") === "keep-awake") paintTile(tile);
 	};
 	awakeMode?.addEventListener("change", () => {
 		show("");
 		describeAwake();
 		if (!sendToHost({ action: "keep-awake-mode", id: awakeMode.value })) {
-			show("Can't reach the app. Try restarting Bitties.", "error");
+			show(NO_BRIDGE, "error");
 		}
 	});
 	// Flip's knob slides over while any switch is on.
 	const syncFlip = () => {
-		const on = switches.some((input) => input.checked);
+		const on = switches.some((input) => input.checked) || tiles.some(tileOn);
 		document.querySelector(".tab .bitty-flip")?.classList.toggle("k-on", on);
 	};
 
 	const refresh = () => {
 		if (!sendToHost({ action: "utilities-refresh" })) {
-			show("Can't reach the app. Try restarting Bitties.", "error");
+			show(NO_BRIDGE, "error");
 		}
 	};
 
@@ -340,7 +412,27 @@ function setupUtilities() {
 				input.checked = !input.checked;
 				input.disabled = false;
 				syncFlip();
-				show("Can't reach the app. Try restarting Bitties.", "error");
+				show(NO_BRIDGE, "error");
+			}
+		});
+	}
+
+	for (const tile of tiles) {
+		tile.addEventListener("click", () => {
+			const id = tile.getAttribute("data-utility");
+			if (!id || pending.has(tile)) return;
+			const on = !tileOn(tile);
+			setTile(tile, on);
+			syncFlip();
+			pending.add(tile);
+			tile.setAttribute("aria-disabled", "true");
+			show("");
+			if (!sendToHost({ action: "utility-set", id, on })) {
+				pending.delete(tile);
+				tile.removeAttribute("aria-disabled");
+				setTile(tile, !on);
+				syncFlip();
+				show(NO_BRIDGE, "error");
 			}
 		});
 	}
@@ -352,7 +444,10 @@ function setupUtilities() {
 
 	// Settings can change outside Bitties, so re-read them whenever the user comes back.
 	window.addEventListener("focus", () => {
-		if (panel && !panel.hidden) refresh();
+		const open = ["panel-home", "panel-switches"].some(
+			(id) => document.getElementById(id)?.hidden === false,
+		);
+		if (open) refresh();
 	});
 
 	// The saved length comes with the prefs.
@@ -375,19 +470,92 @@ function setupUtilities() {
 				input.disabled = typeof value !== "boolean" || (shareSafe && id !== "share-safe");
 				if (typeof value === "boolean") input.checked = value;
 			}
+			const until = states["keep-awake-until"];
+			awakeUntil = typeof until === "number" ? until : null;
+			for (const tile of tiles) {
+				const id = tile.getAttribute("data-utility") ?? "";
+				const value = states[id];
+				pending.delete(tile);
+				tile.removeAttribute("aria-disabled");
+				tile.disabled = typeof value !== "boolean" || (shareSafe && id !== "share-safe");
+				if (typeof value === "boolean") setTile(tile, value);
+			}
 			if (awakeMode) awakeMode.disabled = shareSafe;
 			const note = document.getElementById("share-safe-note");
 			if (note) note.hidden = !shareSafe;
-			const until = states["keep-awake-until"];
-			awakeUntil = typeof until === "number" ? until : null;
 			describeAwake();
 			syncFlip();
 		},
-		onUtilityError(_id, message) {
+		onUtilityError(id, message) {
+			// A tile that failed goes back to what it was; the host's next report confirms it.
+			for (const tile of tiles) {
+				if (tile.getAttribute("data-utility") !== id || !pending.delete(tile)) continue;
+				tile.removeAttribute("aria-disabled");
+				setTile(tile, !tileOn(tile));
+			}
+			syncFlip();
 			show(message || words.utilityError, "error");
 		},
 	};
 	return { refresh, handlers, onPrefs };
+}
+
+// Home: one card when Clean has something worth freeing, and a count beside each sub-page row.
+function setupHome(peek: () => Promise<{ total: number; text: string } | null>) {
+	const nudge = document.getElementById("home-nudge");
+	const nudgeTitle = document.getElementById("home-nudge-title");
+	const later = document.getElementById("home-nudge-later");
+	const allGood = document.getElementById("home-all-good");
+	const clipMeta = document.getElementById("clip-meta");
+	const soundMeta = document.getElementById("sound-meta");
+	// Below this, freeing space isn't worth interrupting anyone for.
+	const WORTH = 500 * 1024 * 1024;
+	let total = 0;
+	// "Not now" holds until there's another WORTH more to free.
+	let dismissedAt: number | null = null;
+
+	later?.addEventListener("click", () => {
+		dismissedAt = total;
+		if (nudge) nudge.hidden = true;
+		if (allGood) {
+			allGood.hidden = false;
+			allGood.tabIndex = -1;
+			allGood.focus();
+		}
+	});
+
+	const refresh = () => {
+		sendToHost({ action: "mixer-list" });
+		peek().then((found) => {
+			if (!nudge || !nudgeTitle || !allGood) return;
+			if (!found) {
+				nudge.hidden = true;
+				allGood.hidden = true;
+				return;
+			}
+			total = found.total;
+			const worth = total >= WORTH && (dismissedAt === null || total >= dismissedAt + WORTH);
+			nudgeTitle.textContent = `${found.text} can be freed`;
+			nudgeTitle.title = nudgeTitle.textContent;
+			nudge.hidden = !worth;
+			allGood.hidden = worth;
+		});
+	};
+
+	return {
+		refresh,
+		onPrefs(prefs: Prefs) {
+			if (!clipMeta) return;
+			const on = ["clean-links", "shrink-images", "clipboard-history"].filter(
+				(id) => prefs[id] === true,
+			).length;
+			clipMeta.textContent = `${on} of 3 on`;
+		},
+		onMixer(apps: MixerApp[]) {
+			if (soundMeta)
+				soundMeta.textContent = apps.length ? `${apps.length} playing` : "Nothing playing";
+		},
+	};
 }
 
 function setupClipboard(): BittiesHandlers["onClipboard"] {
@@ -436,7 +604,7 @@ function setupConvert(): BittiesHandlers["onConvert"] {
 	pick.addEventListener("click", () => {
 		show("");
 		if (!sendToHost({ action: "convert-pick" })) {
-			show("Can't reach the app. Try restarting Bitties.", "error");
+			show(NO_BRIDGE, "error");
 		}
 	});
 
@@ -457,7 +625,7 @@ function setupConvert(): BittiesHandlers["onConvert"] {
 						show(`Converting ${name}…`);
 						if (!sendToHost({ action: "convert", id: target.id })) {
 							setBusy(false);
-							show("Can't reach the app. Try restarting Bitties.", "error");
+							show(NO_BRIDGE, "error");
 						}
 					});
 					item.append(button);
@@ -737,8 +905,10 @@ function setupLanguages() {
 		// "Same as Mac" names the Mac's language underneath, so the picker itself stays short.
 		const system = info?.languages.find((language) => language.id === info?.system)?.name;
 		for (const desc of descs) {
-			desc.textContent =
-				!saved && system ? `${system}, from your Mac` : (plainDesc.get(desc) ?? "");
+			// Setup's row is narrower, so it names just the language.
+			const nameOnly = desc.getAttribute("data-language-desc") === "name";
+			if (!saved && system) desc.textContent = nameOnly ? system : `${system}, from your Mac`;
+			else desc.textContent = plainDesc.get(desc) ?? "";
 		}
 	};
 
@@ -835,6 +1005,7 @@ const languages = setupLanguages();
 const onClipboard = setupClipboard();
 const onConvert = setupConvert();
 const mixer = setupMixer();
+const home = setupHome(clean.peek);
 // Setup's Try it step watches the same dictation and screenshot events as the tabs.
 let onboarding: ReturnType<typeof setupOnboarding> | null = null;
 window.bitties = {
@@ -854,6 +1025,7 @@ window.bitties = {
 		onPrefSwitches(prefs);
 		utilities.onPrefs(prefs);
 		languages.onPrefs(prefs);
+		home.onPrefs(prefs);
 	},
 	onLanguages: languages.onLanguages,
 	onStyleKit: setupStyleKit(),
@@ -863,7 +1035,10 @@ window.bitties = {
 	...keys.handlers,
 	onClipboard,
 	onConvert,
-	onMixer: mixer.render,
+	onMixer(apps) {
+		mixer.render(apps);
+		home.onMixer(apps);
+	},
 	// Mixer problems belong under its sliders, not at the top of the tab.
 	onUtilityError(id, message) {
 		if (id === "mixer") mixer.onError(message);
@@ -873,14 +1048,12 @@ window.bitties = {
 // The helper may have reported its status before this page finished loading.
 sendToHost({ action: "dictation-status" });
 sendToHost({ action: "prefs-get" });
-setupTabs((panelId) => {
-	if (panelId === "panel-utilities") utilities.refresh();
+setupPanels((panelId) => {
 	mixer.setVisible(panelId === "panel-sound");
 	clean.setVisible(panelId === "panel-clean");
-	for (const control of document.querySelectorAll<HTMLElement>("[data-for-panel]")) {
-		control.hidden = control.getAttribute("data-for-panel") !== panelId;
-	}
 	keys.setVisible(panelId === "panel-keys");
+	if (panelId === "panel-home" || panelId === "panel-switches") utilities.refresh();
+	if (panelId === "panel-home") home.refresh();
 });
 onboarding = setupOnboarding(sendToHost);
 Object.assign(window.bitties, onboarding.handlers);
