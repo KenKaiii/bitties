@@ -463,6 +463,7 @@ function setupUtilities() {
 		onUtilities(states) {
 			// Share-safe owns the other switches while it's on, so it can put them back as they were.
 			const shareSafe = states["share-safe"] === true;
+			if (shareSafe && !shareSafeOn) keys.shareLock();
 			shareSafeOn = shareSafe;
 			for (const input of switches) {
 				const id = input.getAttribute("data-utility") ?? "";

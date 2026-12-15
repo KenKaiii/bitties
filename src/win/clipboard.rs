@@ -143,10 +143,9 @@ pub fn set_text_and_picture(text: Option<&str>, dib: Option<Vec<u8>>) -> Result<
     write(&items)
 }
 
-/// Text kept out of Windows' clipboard history, cloud sync and clipboard watchers (Keys).
+// Publish exclusion flags before the text so a failed flag write never exposes a key.
 pub fn set_secret_text(text: &str) -> Result<(), String> {
     write(&[
-        (CF_UNICODETEXT.0.into(), utf16_bytes(text)),
         (
             format("ExcludeClipboardContentFromMonitorProcessing"),
             vec![0],
@@ -159,6 +158,7 @@ pub fn set_secret_text(text: &str) -> Result<(), String> {
             format("CanUploadToCloudClipboard"),
             0u32.to_le_bytes().to_vec(),
         ),
+        (CF_UNICODETEXT.0.into(), utf16_bytes(text)),
     ])
 }
 

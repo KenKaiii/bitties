@@ -1,4 +1,4 @@
-// Ported from Butters (MIT, github.com/KenKaiii/butters @ 271f33c, (c) 2026 KenKai): engine and safety rules unchanged.
+// Ported from Butters (MIT, github.com/KenKaiii/butters @ 271f33c, (c) 2026 KenKai): adapted for Bitties.
 // Butters' audited libc/objc calls carry SAFETY comments; it lints with default clippy only.
 #![allow(unsafe_code)]
 #![allow(clippy::pedantic)]

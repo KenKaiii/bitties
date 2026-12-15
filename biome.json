@@ -8,6 +8,7 @@
 			"**",
 			"!**/.hutch",
 			"!**/.gg",
+			"!**/.bench",
 			"!**/design",
 			"!**/.cottontail-tmp",
 			"!**/node_modules",

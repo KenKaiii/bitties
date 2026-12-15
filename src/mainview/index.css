@@ -91,9 +91,7 @@ body {
 	outline: none;
 }
 
-/* Only controls get a focus ring; pages, panels and headings never do. Dock tabs select on
-   focus, so the highlighted Bitty already marks where focus is. */
-:is(button:not([role="tab"]), a[href], input, select, textarea, summary):focus-visible {
+:is(button, a[href], input, select, textarea, summary):focus-visible {
 	outline: 2px solid var(--accent);
 	outline-offset: 2px;
 }
@@ -139,10 +137,6 @@ main {
 	column-gap: 16px;
 }
 
-.head-bar .status {
-	grid-column: 1 / -1;
-}
-
 h1 {
 	margin: 0;
 	font-size: 28px;
@@ -165,6 +159,10 @@ h1 {
 /* With nothing to report, a status line describes its tool. */
 .status:empty::before {
 	content: attr(data-idle);
+}
+
+.head-bar .status {
+	grid-column: 1 / -1;
 }
 
 .status[data-tone="success"] {
@@ -1618,13 +1616,11 @@ kbd.down {
 	font-weight: 600;
 }
 
-/* Setup text stays on one line: the copy is written to fit, and the ellipsis only catches the
-   unexpected (a long language name, a host error). */
 .setup-step h1 {
 	white-space: nowrap;
 }
 
-.setup-step :is(.setup-lead, .row-label, .row-desc, .setup-status, .setup-close) {
+.setup-step :is(.row-label, .setup-close) {
 	overflow: hidden;
 	white-space: nowrap;
 	text-overflow: ellipsis;

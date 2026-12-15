@@ -20,7 +20,6 @@ use crate::clean::platform;
 /// What the panel asked to close, as captured by the scan that suggested it.
 #[derive(Debug, Clone)]
 pub struct ProcTarget {
-    pub title: String,
     /// (pid, start_time) for every process in the group, root first.
     pub members: Vec<(u32, u64)>,
     pub app_pid: Option<u32>,
@@ -335,7 +334,6 @@ mod tests {
 
     fn target(pid: u32, start: u64) -> ProcTarget {
         ProcTarget {
-            title: "sleep".into(),
             members: vec![(pid, start)],
             app_pid: None,
         }

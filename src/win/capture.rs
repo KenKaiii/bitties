@@ -51,8 +51,10 @@ pub fn take_screenshot(
     };
     match save_to {
         Some(path) => {
+            use std::io::Write;
             let png = clipboard::png(&shot.bgra, shot.width, shot.height)?;
-            std::fs::write(path, png)
+            std::fs::File::create_new(path)
+                .and_then(|mut file| file.write_all(&png))
                 .map_err(|err| format!("Couldn't save the screenshot: {err}"))?;
         }
         None => clipboard::set_image(&shot.bgra, shot.width, shot.height)?,

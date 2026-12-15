@@ -1,13 +1,4 @@
-//! Clean's own log: a plain text file of what it saw and did, so you can
-//! check later how it behaved on a real machine. One event per line, UTC
-//! timestamps:
-//!
-//!   2026-10-21T18:23:05Z INFO  Closed "Container: redis" (docker_container): Stopped redis
-//!
-//! It lives in Bitties' data folder as clean.log and never grows past about
-//! 2 MB: at 1 MB the file moves to clean.log.1 (replacing the older one) and
-//! a fresh file starts. Only names, reasons and sizes go in; never command
-//! lines, arguments or environment.
+//! Local Clean counts and outcomes, rotated at 1 MB with one previous file.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -49,7 +40,7 @@ struct Inner {
 }
 
 impl Log {
-    /// Logs into `dir/butters.log`. If the folder can't be created or the
+    /// Logs into `dir/clean.log`. If the folder can't be created or the
     /// file can't be opened, logging quietly does nothing: it must never
     /// stop Butters from working.
     pub fn open(dir: &Path) -> Log {

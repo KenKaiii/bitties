@@ -63,10 +63,13 @@ pub fn set_tidy(on: bool) {
 /// Remembers where the model lives and warms it up in the background if it's there.
 pub fn prepare(data_dir: &Path) {
     let dir = manifest::model_dir(data_dir);
-    let ready = manifest::is_ready(&dir);
+    let cached = manifest::is_ready(&dir);
     let _ = MODEL_DIR.set(dir);
-    if ready {
-        thread::spawn(warm_up);
+    if cached {
+        DOWNLOADING.store(true, Ordering::Release);
+        thread::spawn(|| {
+            finish_preparation(engine().map(drop), emit_text);
+        });
     }
 }
 
@@ -74,6 +77,13 @@ fn engine() -> Result<MutexGuard<'static, Option<ParakeetModel>>, String> {
     let mut guard = ENGINE.lock().unwrap_or_else(PoisonError::into_inner);
     if guard.is_none() {
         let dir = MODEL_DIR.get().ok_or("Dictation isn't set up yet.")?;
+        if !manifest::FILES
+            .iter()
+            .all(|file| manifest::verified(&dir.join(file.name), file))
+        {
+            DOWNLOAD_FAILED.store(true, Ordering::Release);
+            return Err("Speech model verification failed. Hold Ctrl+Win to repair it.".into());
+        }
         let model = ParakeetModel::load(dir, &Quantization::Int8)
             .map_err(|err| format!("Couldn't load the speech model: {err}"))?;
         *guard = Some(model);
@@ -81,16 +91,19 @@ fn engine() -> Result<MutexGuard<'static, Option<ParakeetModel>>, String> {
     Ok(guard)
 }
 
-fn warm_up() {
-    if let Err(err) = engine() {
-        emit_text("error", &err);
+fn finish_preparation(result: Result<(), String>, report: impl FnOnce(&str, &str)) {
+    DOWNLOAD_FAILED.store(result.is_err(), Ordering::Release);
+    DOWNLOADING.store(false, Ordering::Release);
+    match result {
+        Ok(()) => report("ready", ""),
+        Err(err) => report("error", &err),
     }
 }
 
 /// Setup's Download button; a model that's already there just reports ready.
 pub fn download() {
     let Some(dir) = MODEL_DIR.get() else { return };
-    if manifest::is_ready(dir) {
+    if speech_state() == "ready" {
         emit("ready");
         return;
     }
@@ -101,10 +114,10 @@ pub fn download() {
 pub fn speech_state() -> &'static str {
     if DOWNLOADING.load(Ordering::Acquire) {
         "preparing"
-    } else if MODEL_DIR.get().is_some_and(|dir| manifest::is_ready(dir)) {
-        "ready"
     } else if DOWNLOAD_FAILED.load(Ordering::Acquire) {
         "failed"
+    } else if MODEL_DIR.get().is_some_and(|dir| manifest::is_ready(dir)) {
+        "ready"
     } else {
         "missing"
     }
@@ -113,12 +126,12 @@ pub fn speech_state() -> &'static str {
 // Fetches the model in the background; holding Ctrl+Win again while it runs just shows progress.
 fn start_download(dir: PathBuf) {
     if DOWNLOADING.swap(true, Ordering::AcqRel) {
-        emit_text("preparing", "Still downloading the speech model…");
+        emit_text("preparing", "Still preparing the speech model…");
         return;
     }
     emit_text(
         "preparing",
-        "Downloading the speech model (670 MB, just once)…",
+        "Downloading the speech model from Hugging Face (670 MB)…",
     );
     thread::spawn(move || {
         let last = std::sync::atomic::AtomicU64::new(u64::MAX);
@@ -132,15 +145,10 @@ fn start_download(dir: PathBuf) {
                 );
             }
         });
-        DOWNLOAD_FAILED.store(result.is_err(), Ordering::Release);
-        DOWNLOADING.store(false, Ordering::Release);
-        match result {
-            Ok(()) => {
-                emit("ready");
-                warm_up();
-            }
-            Err(err) => emit_text("error", &format!("{err} Hold Ctrl+Win to resume.")),
-        }
+        let result = result
+            .map_err(|err| format!("{err} Hold Ctrl+Win to resume."))
+            .and_then(|()| engine().map(drop));
+        finish_preparation(result, emit_text);
     });
 }
 
@@ -155,7 +163,7 @@ fn begin(hands_free: bool) {
         if state.phase != Phase::Idle {
             return None;
         }
-        if !manifest::is_ready(dir) {
+        if speech_state() != "ready" {
             return Some(None);
         }
         state.phase = Phase::Starting;
@@ -353,6 +361,18 @@ pub fn shutdown() {
 #[cfg(test)]
 mod tests {
     use super::empty_reason;
+
+    #[test]
+    fn warm_up_leaves_preparing_before_reporting_ready() {
+        use super::{DOWNLOADING, Ordering, finish_preparation};
+        DOWNLOADING.store(true, Ordering::Release);
+        let mut event = String::new();
+        finish_preparation(Ok(()), |kind, _| {
+            assert!(!DOWNLOADING.load(Ordering::Acquire));
+            event = kind.to_owned();
+        });
+        assert_eq!(event, "ready");
+    }
 
     #[test]
     fn silence_points_at_the_microphone_settings() {

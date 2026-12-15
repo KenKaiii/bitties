@@ -20,6 +20,8 @@ export default {
 		copy: {
 			"src/mainview/index.html": "views/mainview/index.html",
 			"src/mainview/index.css": "views/mainview/index.css",
+			"src/mainview/fonts/OFL.txt": "views/mainview/fonts/OFL.txt",
+			"THIRD-PARTY.txt": "views/mainview/THIRD-PARTY.txt",
 			"src/mainview/fonts/bricolage-grotesque-latin.woff2":
 				"views/mainview/fonts/bricolage-grotesque-latin.woff2",
 		},
@@ -28,10 +30,10 @@ export default {
 			// Also written to Info.plist as the permission prompts' usage descriptions.
 			entitlements: {
 				"com.apple.security.device.audio-input":
-					"Bitties listens to your voice while you hold fn to dictate.",
+					"Bitties uses the microphone for dictation while you hold fn or after you double-tap fn for hands-free mode.",
 				// Electrobun 2.0.7 writes no Info.plist text for this one; osascript sends the events and macOS asks for it.
 				"com.apple.security.automation.apple-events":
-					"Bitties reads the fonts and colours of the page in your browser when you press ⌥⇧⌘F.",
+					"Bitties reads page styles or text when you request it, and controls System Events to change appearance.",
 			},
 		},
 		linux: {

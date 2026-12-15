@@ -166,7 +166,7 @@ export function setupOnboarding(sendToHost: Send) {
 		setDesc(
 			speech,
 			perms.speech === "preparing"
-				? "Downloading once. Carry on."
+				? "Downloading from Apple. Carry on."
 				: perms.speech === "failed"
 					? "Failed. Retries next launch."
 					: perms.speech === "ready"
@@ -181,7 +181,7 @@ export function setupOnboarding(sendToHost: Send) {
 		setDesc(
 			mic,
 			perms.mic === "allowed"
-				? `Used only while you hold ${words.hold}`
+				? "Hold Ctrl+Win or double-tap for hands-free."
 				: perms.mic === "denied"
 					? "Off. Allow desktop apps the mic."
 					: "Checking…",
@@ -196,7 +196,11 @@ export function setupOnboarding(sendToHost: Send) {
 		if (downloading) {
 			setDesc(
 				model,
-				modelPercent >= 0 ? `Downloading: ${modelPercent}%` : "Starting the download…",
+				modelPercent >= 100
+					? "Checking files…"
+					: modelPercent >= 0
+						? `Downloading: ${modelPercent}%`
+						: "Preparing model…",
 			);
 		} else if (perms.speech === "failed") {
 			button(model, "Try again");
@@ -204,8 +208,8 @@ export function setupOnboarding(sendToHost: Send) {
 		} else if (perms.speech === "ready") {
 			setDesc(model, "On this PC, ready to go");
 		} else {
-			button(model, "Download (670 MB)");
-			setDesc(model, "670 MB, just once.");
+			button(model, "Download");
+			setDesc(model, "From Hugging Face");
 		}
 	};
 
@@ -348,7 +352,7 @@ export function setupOnboarding(sendToHost: Send) {
 		},
 		onModel(done, total) {
 			modelPercent = Math.floor((done * 100) / Math.max(total, 1));
-			perms = { ...perms, speech: done >= total ? "ready" : "preparing" };
+			perms = { ...perms, speech: "preparing" };
 			const bar = rowEl("model")?.querySelector<HTMLProgressElement>("progress");
 			if (bar) bar.value = done / Math.max(total, 1);
 			render();
@@ -402,7 +406,10 @@ export function setupOnboarding(sendToHost: Send) {
 			const tick = window.setInterval(() => {
 				done = Math.min(total, done + 67);
 				handlers.onModel(done, total);
-				if (done >= total) window.clearInterval(tick);
+				if (done >= total) {
+					window.clearInterval(tick);
+					reply({ speech: "ready" });
+				}
 			}, 400);
 		}
 		return true;

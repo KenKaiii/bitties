@@ -58,7 +58,9 @@ impl Settings {
     pub fn sanitized(mut self) -> Settings {
         self.ignored.retain(|k| !k.is_empty() && k.len() <= 1024);
         self.ignored.dedup();
-        self.ignored.truncate(MAX_IGNORED);
+        // Newest are pushed last; drop the oldest so a fresh "Ignore" sticks.
+        let extra = self.ignored.len().saturating_sub(MAX_IGNORED);
+        self.ignored.drain(..extra);
         if !DEEP_CLEAN_DAYS.contains(&self.deep_clean_days) {
             self.deep_clean_days = DEFAULT_DEEP_CLEAN_DAYS;
         }
@@ -110,5 +112,22 @@ mod tests {
         }
         .sanitized();
         assert_eq!(six.deep_clean_days, 180);
+    }
+}
+
+#[cfg(test)]
+mod ignored_cap_tests {
+    use super::*;
+
+    #[test]
+    fn full_ignore_list_keeps_the_newest() {
+        let s = Settings {
+            ignored: (0..=MAX_IGNORED).map(|i| format!("app:/{i}")).collect(),
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(s.ignored.len(), MAX_IGNORED);
+        assert_eq!(s.ignored.last().unwrap(), &format!("app:/{MAX_IGNORED}"));
+        assert_eq!(s.ignored.first().unwrap(), "app:/1");
     }
 }

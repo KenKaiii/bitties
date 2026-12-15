@@ -23,6 +23,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
+#[cfg(unix)]
+use std::sync::PoisonError;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -107,7 +109,7 @@ pub enum Removal {
     /// `pnpm store prune`: removes only what no project on disk uses.
     PnpmPrune(PathBuf),
     /// `xcrun simctl delete <udid>`: the only safe way to remove a simulator.
-    Simulator(String),
+    Simulator { udid: String, last_boot: String },
 }
 
 impl Removal {
@@ -115,6 +117,7 @@ impl Removal {
     pub fn label(&self) -> &'static str {
         match self {
             Removal::Trash => "trash",
+            Removal::Simulator { .. } => "simulator",
             _ => "delete",
         }
     }
@@ -147,7 +150,7 @@ pub struct Item {
     /// found when cleaning stops the clean.
     pub last_used: Option<u64>,
     /// Per path: (device, inode) as scanned, so cleaning can tell the very
-    /// same folder from one put in its place (Unix; None elsewhere).
+    /// same folder from one put in its place (volume/file id on Windows).
     pub ids: Vec<Option<(u64, u64)>>,
 }
 
@@ -1010,14 +1013,19 @@ fn simulators(c: &Ctx) -> Vec<Item> {
     if !real_dir(&devices_dir) || !have_xcode() {
         return Vec::new();
     }
+    list_devices()
+        .map(|json| simulator_items(c, &devices_dir, &json))
+        .unwrap_or_default()
+}
+
+fn list_devices() -> Result<serde_json::Value, String> {
     let mut cmd = Command::new("/usr/bin/xcrun");
     cmd.args(["simctl", "list", "devices", "--json"]);
-    let Ok(out) = run_command(cmd, Duration::from_secs(30)) else {
-        return Vec::new();
-    };
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(&out) else {
-        return Vec::new();
-    };
+    let out = run_command(cmd, Duration::from_secs(30))?;
+    serde_json::from_str(&out).map_err(|_| "Couldn't check simulators".into())
+}
+
+fn simulator_items(c: &Ctx, devices_dir: &Path, json: &serde_json::Value) -> Vec<Item> {
     let Some(runtimes) = json.get("devices").and_then(|d| d.as_object()) else {
         return Vec::new();
     };
@@ -1028,7 +1036,7 @@ fn simulators(c: &Ctx) -> Vec<Item> {
             let text = |k: &str| d.get(k).and_then(|v| v.as_str()).unwrap_or_default();
             let udid = text("udid");
             let dir = devices_dir.join(udid);
-            if !is_udid(udid) || text("state") == "Booted" || !real_dir(&dir) {
+            if !is_udid(udid) || text("state") != "Shutdown" || !real_dir(&dir) {
                 continue;
             }
             let os = runtime_name(runtime);
@@ -1039,8 +1047,8 @@ fn simulators(c: &Ctx) -> Vec<Item> {
             let booted = parse_rfc3339_secs(text("lastBootedAt"))
                 .filter(|t| *t > 0)
                 .map(|t| t as u64);
-            let (reason, recommended) = if !available {
-                (format!("{os} is no longer installed"), true)
+            let reason = if !available {
+                format!("{os} is unavailable")
             } else {
                 let (age, how) = match booted {
                     Some(t) => (c.age(t), "Last opened"),
@@ -1052,19 +1060,22 @@ fn simulators(c: &Ctx) -> Vec<Item> {
                 if age < c.show_after {
                     continue;
                 }
-                (format!("{how} {} ago", span(age)), age >= c.cutoff)
+                format!("{how} {} ago", span(age))
             };
             let mut item = Item::new(
                 format!("sim:{udid}"),
                 Group::Unused,
                 format!("Simulator: {}", text("name")),
-                Removal::Simulator(udid.to_string()),
+                Removal::Simulator {
+                    udid: udid.to_owned(),
+                    last_boot: text("lastBootedAt").to_owned(),
+                },
             );
             item.detail = Some(os);
             item.reason = reason;
-            item.note = Some("Deleted for good".into());
+            item.note = Some("Includes installed apps and their data".into());
             item.blockers = vec!["Simulator"];
-            item.recommended = recommended && c.procs.running(&item.blockers).is_none();
+            // A simulator can contain the only copy of app data; never preselect it.
             items.push(item.path(dir.clone(), Some(dir.join("device.plist"))));
         }
     }
@@ -1627,7 +1638,9 @@ pub fn clean(item: &Item, home: &Path, procs: &Procs) -> Result<Cleaned, CleanEr
         let r = match &item.removal {
             Removal::Delete => remove(home, p, expect),
             Removal::Trash => trash(home, p, expect),
-            Removal::Simulator(udid) => delete_simulator(udid),
+            Removal::Simulator { udid, last_boot } => {
+                delete_simulator(home, p, expect, udid, last_boot)
+            }
             Removal::PnpmPrune(bin) => pnpm_prune(bin, p).map(|freed| {
                 done.bytes += freed;
             }),
@@ -1683,8 +1696,6 @@ fn same_path(a: &Path, b: &Path) -> bool {
 }
 
 const NOT_PLAIN: &str = "Not a plain folder in your home. Left alone";
-/// Unix tells a stand-in folder apart by device and inode.
-#[cfg(unix)]
 const CHANGED: &str = "Changed since the scan. Look again";
 
 /// Deletes it through open folder handles (see `pinned`): a folder swapped
@@ -1701,19 +1712,19 @@ fn remove(home: &Path, p: &Path, expect: Option<(u64, u64)>) -> Result<(), Strin
 /// deleted. If deleting stops part-way, what's left goes back under its
 /// own name, so it shows up again.
 #[cfg(windows)]
-fn remove(home: &Path, p: &Path, _expect: Option<(u64, u64)>) -> Result<(), String> {
-    no_links_on_the_way(home, p)?;
-    let aside = set_aside(p)?;
+fn remove(home: &Path, p: &Path, expect: Option<(u64, u64)>) -> Result<(), String> {
+    let aside = set_aside(home, p, expect)?;
     let meta = std::fs::symlink_metadata(&aside).map_err(|e| e.to_string())?;
     let r = if meta.is_dir() {
         std::fs::remove_dir_all(&aside)
     } else {
         std::fs::remove_file(&aside)
     };
-    r.map_err(|e| {
-        let _ = std::fs::rename(&aside, p);
-        format!("Only partly removed: {e}")
-    })
+    if let Err(e) = r {
+        restore_aside(&aside, p)?;
+        return Err(format!("Only partly removed: {e}"));
+    }
+    Ok(())
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -1740,11 +1751,29 @@ fn no_links_on_the_way(home: &Path, p: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
+fn verify_windows_target(home: &Path, p: &Path, expect: Option<(u64, u64)>) -> Result<(), String> {
+    no_links_on_the_way(home, p)?;
+    if expect.is_none() || identity(p) != expect {
+        return Err(CHANGED.into());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn restore_aside(aside: &Path, p: &Path) -> Result<(), String> {
+    if !exists(p) && std::fs::rename(aside, p).is_ok() {
+        return Ok(());
+    }
+    Err(format!("Couldn't put it back. Check {}", aside.display()))
+}
+
 /// Renames `p` beside itself. Windows refuses to rename a folder while any
 /// file inside is open without delete sharing or is a running program, so
 /// this moves all of it or none of it.
 #[cfg(windows)]
-fn set_aside(p: &Path) -> Result<PathBuf, String> {
+fn set_aside(home: &Path, p: &Path, expect: Option<(u64, u64)>) -> Result<PathBuf, String> {
+    verify_windows_target(home, p, expect)?;
     let name = p
         .file_name()
         .ok_or(NOT_PLAIN)?
@@ -1756,7 +1785,13 @@ fn set_aside(p: &Path) -> Result<PathBuf, String> {
             continue;
         }
         return match std::fs::rename(p, &aside) {
-            Ok(()) => Ok(aside),
+            Ok(()) => {
+                if let Err(e) = verify_windows_target(home, &aside, expect) {
+                    restore_aside(&aside, p)?;
+                    return Err(e);
+                }
+                Ok(aside)
+            }
             // Access denied, sharing or lock violation: something holds it.
             Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33)) => Err(IN_USE.into()),
             Err(e) => Err(format!("Couldn't remove: {e}")),
@@ -1794,11 +1829,11 @@ fn trash(home: &Path, p: &Path, expect: Option<(u64, u64)>) -> Result<(), String
 /// permanently?" question rather than being deleted silently. First the
 /// same all-or-nothing in-use check as deleting: set aside and put back.
 #[cfg(windows)]
-fn trash(home: &Path, p: &Path, _expect: Option<(u64, u64)>) -> Result<(), String> {
+fn trash(home: &Path, p: &Path, expect: Option<(u64, u64)>) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
-    no_links_on_the_way(home, p)?;
-    let aside = set_aside(p)?;
-    std::fs::rename(&aside, p).map_err(|e| format!("Couldn't put it back after checking: {e}"))?;
+    let aside = set_aside(home, p, expect)?;
+    restore_aside(&aside, p)?;
+    verify_windows_target(home, p, expect)?;
     use windows::Win32::UI::Shell::{
         FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
         FOF_WANTNUKEWARNING, SHFILEOPSTRUCTW, SHFileOperationW,
@@ -2113,11 +2148,46 @@ mod pinned {
     }
 }
 
-fn delete_simulator(udid: &str) -> Result<(), String> {
+fn still_idle(json: &serde_json::Value, udid: &str, last_boot: &str) -> bool {
+    let Some(groups) = json["devices"].as_object() else {
+        return false;
+    };
+    let mut matches = groups
+        .values()
+        .filter_map(|v| v.as_array())
+        .flatten()
+        .filter(|d| d["udid"] == udid);
+    matches.next().is_some_and(|d| {
+        d["state"] == "Shutdown"
+            && match d.get("lastBootedAt") {
+                Some(t) => t.as_str() == Some(last_boot),
+                None => last_boot.is_empty(),
+            }
+    }) && matches.next().is_none()
+}
+
+fn delete_simulator(
+    home: &Path,
+    p: &Path,
+    expect: Option<(u64, u64)>,
+    udid: &str,
+    last_boot: &str,
+) -> Result<(), String> {
     if !is_udid(udid) {
         return Err("Not a simulator id".into());
     }
     let mut cmd = Command::new("/usr/bin/xcrun");
+    if !still_idle(&list_devices()?, udid, last_boot)
+        || p != home
+            .join("Library/Developer/CoreSimulator/Devices")
+            .join(udid)
+        || expect.is_none()
+        || identity(p) != expect
+        || !real_file(&p.join("device.plist"))
+    {
+        return Err(CHANGED.into());
+    }
+    safe_target(home, p)?;
     cmd.args(["simctl", "delete", udid]);
     run_command(cmd, Duration::from_secs(120))
         .map(|_| ())
@@ -2220,26 +2290,77 @@ pub fn size_of(root: &Path) -> u64 {
     let Ok(top) = std::fs::symlink_metadata(root) else {
         return 0;
     };
-    let mut tally = Tally::default();
     if top.is_file() {
+        let mut tally = Tally::default();
         tally.file(top.dev(), top.ino(), top.nlink(), top.blocks() * 512);
         return tally.total();
     }
     if !top.is_dir() {
         return 0;
     }
-    let mut dirs = vec![root.to_path_buf()];
-    while let Some(dir) = dirs.pop() {
+    // A few walkers share the folders, so one big tree doesn't keep a single thread busy.
+    let queue = Mutex::new((vec![root.to_path_buf()], 0usize));
+    let wake = std::sync::Condvar::new();
+    let merged = Mutex::new(Tally::default());
+    std::thread::scope(|s| {
+        for _ in 0..WALKERS {
+            s.spawn(|| walk_folders(top.dev(), &queue, &wake, &merged));
+        }
+    });
+    merged
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner)
+        .total()
+}
+
+/// Walkers per `size_of` call.
+#[cfg(unix)]
+const WALKERS: usize = 4;
+
+/// Takes folders from the shared queue until none are left and no walker is still adding to it.
+#[cfg(unix)]
+fn walk_folders(
+    dev: u64,
+    queue: &Mutex<(Vec<PathBuf>, usize)>,
+    wake: &std::sync::Condvar,
+    merged: &Mutex<Tally>,
+) {
+    let mut tally = Tally::default();
+    loop {
+        let next = {
+            let mut q = queue.lock().unwrap_or_else(PoisonError::into_inner);
+            loop {
+                if let Some(dir) = q.0.pop() {
+                    q.1 += 1;
+                    break Some(dir);
+                }
+                if q.1 == 0 {
+                    break None;
+                }
+                q = wake.wait(q).unwrap_or_else(PoisonError::into_inner);
+            }
+        };
+        let Some(dir) = next else { break };
+        let mut subdirs = Vec::new();
         #[cfg(target_os = "macos")]
-        if bulk_dir(&dir, top.dev(), &mut tally, &mut dirs) {
-            continue;
-        }
+        let done = bulk_dir(&dir, dev, &mut tally, &mut subdirs);
+        #[cfg(not(target_os = "macos"))]
+        let done = false;
         // Swapped for a symlink since it was listed: not followed.
-        if real_dir(&dir) {
-            plain_dir(&dir, top.dev(), &mut tally, &mut dirs);
+        if !done && real_dir(&dir) {
+            plain_dir(&dir, dev, &mut tally, &mut subdirs);
         }
+        {
+            let mut q = queue.lock().unwrap_or_else(PoisonError::into_inner);
+            q.0.extend(subdirs);
+            q.1 -= 1;
+        }
+        wake.notify_all();
     }
-    tally.total()
+    merged
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .merge(tally);
 }
 
 /// Bytes found so far, with hard links held back until every link is seen.
@@ -2251,6 +2372,14 @@ struct Tally {
 }
 
 impl Tally {
+    #[cfg(unix)]
+    fn merge(&mut self, other: Tally) {
+        self.bytes += other.bytes;
+        for (key, (seen, all, bytes)) in other.links {
+            self.links.entry(key).or_insert((0, all, bytes)).0 += seen;
+        }
+    }
+
     fn file(&mut self, dev: u64, ino: u64, nlink: u64, bytes: u64) {
         if nlink <= 1 {
             self.bytes += bytes;
@@ -2544,7 +2673,7 @@ pub fn size_of(_root: &Path) -> u64 {
 }
 
 /// (device, inode) without following a symlink.
-fn identity(p: &Path) -> Option<(u64, u64)> {
+pub(crate) fn identity(p: &Path) -> Option<(u64, u64)> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -2552,7 +2681,13 @@ fn identity(p: &Path) -> Option<(u64, u64)> {
             .ok()
             .map(|m| (m.dev(), m.ino()))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        win_file_info(p)
+            .filter(|info| info.index != 0)
+            .map(|info| (info.volume, info.index))
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = p;
         None
@@ -2906,6 +3041,39 @@ mod tests {
             parse_support("16.4 (20E247) arm64e"),
             Some((String::new(), vec![16, 4], "16.4".into()))
         );
+        let _ = fs::remove_dir_all(h);
+    }
+
+    #[test]
+    fn simulators_require_individual_selection_and_unchanged_shutdown() {
+        let h = home("simulators");
+        let id = "907B5197-3CD8-4F8A-A7AF-9A83D10BE6D4";
+        let marker = h.join(id).join("device.plist");
+        file(&marker, 200);
+        let procs = Procs::fake(&[]);
+        let c = Ctx {
+            home: &h,
+            now: now(),
+            cutoff: 90 * DAY,
+            show_after: 30 * DAY,
+            procs: &procs,
+        };
+        let boot = "2020-01-01T00:00:00Z";
+        for available in [true, false] {
+            let mut json = serde_json::json!({"devices":{"iOS":[{"udid":id,"state":"Shutdown","lastBootedAt":boot,"isAvailable":available}]}});
+            let items = simulator_items(&c, &h, &json);
+            assert_eq!(items.len(), 1);
+            assert!(!items[0].recommended);
+            assert_eq!(items[0].removal.label(), "simulator");
+            assert!(still_idle(&json, id, boot));
+            assert!(!still_idle(&json, id, ""));
+            for state in ["Booted", "Booting", ""] {
+                json["devices"]["iOS"][0]["state"] = state.into();
+                assert!(!still_idle(&json, id, boot));
+                assert!(simulator_items(&c, &h, &json).is_empty());
+            }
+        }
+        assert_eq!(fs::read(marker).unwrap(), b"x");
         let _ = fs::remove_dir_all(h);
     }
 
@@ -3295,11 +3463,30 @@ mod windows_tests {
             .share_mode(0x1)
             .open(nm.join("a").join("index.js"))
             .unwrap();
-        assert_eq!(remove(&h, &nm, None), Err(IN_USE.to_string()));
+        let id = identity(&nm);
+        assert_eq!(remove(&h, &nm, id), Err(IN_USE.to_string()));
         assert!(nm.join("b.js").exists(), "nothing removed");
         drop(held);
-        remove(&h, &nm, None).unwrap();
+        remove(&h, &nm, id).unwrap();
         assert!(!nm.exists());
+        let _ = fs::remove_dir_all(h);
+    }
+
+    #[test]
+    fn replacement_and_unknown_identity_are_refused() {
+        let h = home("swap");
+        let p = h.join("app/cache");
+        fs::create_dir_all(&p).unwrap();
+        let id = identity(&p);
+        assert!(id.is_some());
+        fs::rename(&p, h.join("original")).unwrap();
+        fs::create_dir(&p).unwrap();
+        fs::write(p.join("keep"), b"safe").unwrap();
+        for expect in [id, None] {
+            assert_eq!(remove(&h, &p, expect), Err(CHANGED.to_string()));
+            assert_eq!(trash(&h, &p, expect), Err(CHANGED.to_string()));
+            assert_eq!(fs::read(p.join("keep")).unwrap(), b"safe");
+        }
         let _ = fs::remove_dir_all(h);
     }
 

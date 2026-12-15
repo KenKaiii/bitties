@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+#[cfg(any(windows, test))]
 use std::time::{Duration, SystemTime};
 
 /// ⇧⌘4 drags an area (Space still switches to a window); ⇧⌘5 goes straight to picking a window.
@@ -11,9 +12,6 @@ pub enum Mode {
     Text,
     Agent,
 }
-
-/// Agent shots and their paths stay on the clipboard for a day, then get swept.
-pub const AGENT_SHOT_MAX_AGE: Duration = Duration::from_hours(24);
 
 /// The helper's answer to `pick <mode>`, from Bitties' own drawn picker on macOS.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -107,37 +105,120 @@ pub enum Outcome {
     Saved(PathBuf),
 }
 
-/// `$TMPDIR/bitties-shots`: no spaces, so the path pastes cleanly into a terminal.
+// Only the generated filename is space-free; the temporary directory may contain spaces.
 pub fn agent_shot_dir() -> PathBuf {
     std::env::temp_dir().join("bitties-shots")
 }
 
-pub fn agent_shot_path(dir: &Path, now: SystemTime) -> PathBuf {
-    let ms = now
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    dir.join(format!("shot-{ms}.png"))
+pub fn capture_path(dir: &Path, prefix: &str, ext: &str) -> Result<PathBuf, String> {
+    let mut bytes = [0_u8; 16];
+    getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
+    bytes[6] = bytes[6] & 0x0f | 0x40;
+    bytes[8] = bytes[8] & 0x3f | 0x80;
+    let hex = format!("{:032X}", u128::from_be_bytes(bytes));
+    let id = format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    );
+    Ok(dir.join(format!("{prefix}-{id}.{ext}")))
 }
 
-/// Deletes `shot-*.png` files in `dir` last changed before `now - max_age`.
-pub fn prune_agent_shots(dir: &Path, now: SystemTime, max_age: Duration) {
+fn plain(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return false;
+        }
+    }
+    !meta.is_symlink()
+}
+
+pub fn media_dir(dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && plain(&m)) {
+        return Err("Can't use this capture folder.".into());
+    }
+    Ok(())
+}
+
+// NTFS removes this stream with the file. No stream support means no automatic pruning.
+#[cfg(any(windows, test))]
+fn receipt(path: &Path) -> Option<(PathBuf, String)> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || !plain(&meta) {
+        return None;
+    }
+    let (volume, id) = crate::clean::deepclean::identity(path)?;
+    let name = path.file_name()?.to_str()?;
+    let stream = path.with_file_name(format!("{name}:BittiesCapture"));
+    Some((stream, format!("{name}:{volume}:{id}:{}", meta.len())))
+}
+
+#[cfg(any(windows, test))]
+fn capture_digest(path: &Path) -> Option<String> {
+    crate::win::manifest::sha256_hex(std::fs::File::open(path).ok()?).ok()
+}
+
+#[cfg(any(windows, test))]
+pub fn mark_capture(path: &Path) {
+    use std::io::Write;
+    if let Some((stream, value)) = receipt(path)
+        && let Some(digest) = capture_digest(path)
+        && let Ok(mut file) = std::fs::File::create_new(stream)
+    {
+        let _ = write!(file, "{value}:{digest}");
+    }
+}
+
+#[cfg(any(windows, test))]
+pub fn prune_captures(dir: &Path, now: SystemTime, clips: bool) {
+    use std::io::Read;
+    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && plain(&m)) {
+        return;
+    }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    let cutoff = now.checked_sub(max_age).unwrap_or(SystemTime::UNIX_EPOCH);
     for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if !(name.starts_with("shot-") && name.ends_with(".png")) {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some((stem, ext)) = name.rsplit_once('.') else {
+            continue;
+        };
+        let valid = if clips {
+            stem.starts_with("clip-") && matches!(ext, "mp4" | "gif")
+        } else {
+            stem.starts_with("shot-") && ext == "png"
+        };
+        if !valid
+            || stem.len() != 41
+            || !entry.metadata().and_then(|m| m.modified()).is_ok_and(|at| {
+                now.duration_since(at)
+                    .is_ok_and(|age| age > Duration::from_hours(24))
+            })
+        {
             continue;
         }
-        let old = entry
-            .metadata()
-            .and_then(|meta| meta.modified())
-            .is_ok_and(|modified| modified < cutoff);
-        if old {
-            let _ = std::fs::remove_file(entry.path());
+        let Some((stream, value)) = receipt(&path) else {
+            continue;
+        };
+        let mut actual = String::new();
+        if std::fs::File::open(&stream)
+            .and_then(|f| f.take(256).read_to_string(&mut actual))
+            .is_ok()
+            && let Some((owner, digest)) = actual.rsplit_once(':')
+            && owner == value
+            && capture_digest(&path).as_deref() == Some(digest)
+            && receipt(&path) == Some((stream, value))
+        {
+            let _ = std::fs::remove_file(path);
         }
     }
 }
@@ -146,18 +227,17 @@ pub fn prune_agent_shots(dir: &Path, now: SystemTime, max_age: Duration) {
 fn target_path(mode: Mode) -> Result<PathBuf, String> {
     if mode == Mode::Agent {
         let dir = agent_shot_dir();
-        std::fs::create_dir_all(&dir)
-            .map_err(|err| format!("could not create {}: {err}", dir.display()))?;
-        let now = SystemTime::now();
-        prune_agent_shots(&dir, now, AGENT_SHOT_MAX_AGE);
-        return Ok(agent_shot_path(&dir, now));
+        media_dir(&dir)?;
+        #[cfg(windows)]
+        prune_captures(&dir, SystemTime::now(), false);
+        return capture_path(&dir, "shot", "png");
     }
     let name = if mode == Mode::Text {
         "bitties-text"
     } else {
         "bitties-shot"
     };
-    Ok(std::env::temp_dir().join(format!("{name}-{}.png", std::process::id())))
+    capture_path(&std::env::temp_dir(), name, "png")
 }
 
 /// Lets the user pick an area or a window, then puts the image on the clipboard.
@@ -173,7 +253,6 @@ pub fn capture_to_clipboard(
 
     // Capture to a file first: a missing file is the only reliable "cancelled" signal.
     let path = target_path(mode)?;
-    let _ = std::fs::remove_file(&path);
 
     on_open();
     let Some(args) = capture_args(mode, pick(pick_command(mode))) else {
@@ -231,6 +310,11 @@ pub fn capture_to_clipboard(
     if !crate::win::take_screenshot(mode == Mode::Window, save_to.as_deref(), on_open)? {
         return Ok(Outcome::Cancelled);
     }
+    if mode == Mode::Agent
+        && let Some(path) = &save_to
+    {
+        mark_capture(path);
+    }
     Ok(save_to.map_or(Outcome::Copied, Outcome::Saved))
 }
 
@@ -246,7 +330,8 @@ pub fn capture_to_clipboard(
 #[cfg(test)]
 mod tests {
     use super::{
-        Mode, Pick, agent_shot_path, capture_args, parse_pick, pick_command, prune_agent_shots,
+        Mode, Pick, capture_args, capture_path, mark_capture, media_dir, parse_pick, pick_command,
+        prune_captures,
     };
     use std::time::{Duration, SystemTime};
 
@@ -331,35 +416,49 @@ mod tests {
     }
 
     #[test]
-    fn agent_shots_are_named_by_time_without_spaces() {
+    fn agent_shots_are_unique_without_spaces() {
         let dir = std::path::Path::new("/tmp/bitties-shots");
-        let at = SystemTime::UNIX_EPOCH + Duration::from_millis(1_700_000_000_123);
-        let path = agent_shot_path(dir, at);
-        assert_eq!(
-            path.to_str(),
-            Some("/tmp/bitties-shots/shot-1700000000123.png")
+        let path = capture_path(dir, "shot", "png").unwrap();
+        assert_ne!(path, capture_path(dir, "shot", "png").unwrap());
+        assert!(
+            path.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("shot-")
         );
+        assert_eq!(path.extension().unwrap(), "png");
         assert!(!path.to_string_lossy().contains(' '));
     }
 
     #[test]
-    fn pruning_only_removes_old_agent_shots() {
-        let dir = std::env::temp_dir().join(format!("bitties-prune-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let shot = dir.join("shot-1.png");
-        let other = dir.join("notes.txt");
-        std::fs::write(&shot, b"png").unwrap();
-        std::fs::write(&other, b"keep").unwrap();
-        let now = SystemTime::now();
-        prune_agent_shots(&dir, now, Duration::from_secs(3600));
-        assert!(shot.exists(), "fresh shots stay");
-        prune_agent_shots(
-            &dir,
-            now + Duration::from_secs(7200),
-            Duration::from_secs(3600),
-        );
-        assert!(!shot.exists(), "old shots go");
-        assert!(other.exists(), "other files are never touched");
-        let _ = std::fs::remove_dir_all(dir);
+    fn pruning_only_removes_old_owned_media() {
+        let dir = capture_path(&std::env::temp_dir(), "prune", "test").unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        media_dir(&dir).unwrap();
+        for (prefix, ext) in [("shot", "png"), ("clip", "mp4"), ("clip", "gif")] {
+            let next = || capture_path(&dir, prefix, ext).unwrap();
+            let (owned, other, changed, edited, folder) = (next(), next(), next(), next(), next());
+            for path in [&owned, &other, &changed, &edited] {
+                std::fs::write(path, b"media").unwrap();
+            }
+            mark_capture(&owned);
+            mark_capture(&changed);
+            mark_capture(&edited);
+            std::fs::write(&edited, b"edits").unwrap();
+            std::fs::write(&changed, b"changed").unwrap();
+            std::fs::create_dir(&folder).unwrap();
+            let sentinel = folder.join("notes.txt");
+            std::fs::write(&sentinel, b"keep").unwrap();
+            let now = SystemTime::now();
+            let clips = prefix == "clip";
+            prune_captures(&dir, now, clips);
+            assert!(owned.exists());
+            prune_captures(&dir, now + Duration::from_hours(25), clips);
+            assert!(!owned.exists());
+            assert_eq!(std::fs::read(&edited).unwrap(), b"edits");
+            assert!(other.exists() && changed.exists() && sentinel.exists());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

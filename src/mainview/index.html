@@ -81,7 +81,7 @@
             <div class="setup-step" data-step="allow" hidden>
                 <header class="head">
                     <h1 tabindex="-1">Let Bitties help</h1>
-                    <p class="setup-lead">Bitties only uses these when you call on it.</p>
+                    <p class="setup-lead">Bitties listens for shortcuts in the background. Capture and dictation start when you ask.</p>
                 </header>
                 <ul class="rows setup-rows">
                     <li class="setup-row" data-row="accessibility">
@@ -171,7 +171,7 @@
                         <span class="setup-bitty" data-bitty="hum"></span>
                         <label class="row-text" for="setup-language">
                             <span class="row-label">Your language</span>
-                            <span class="row-desc" data-language-desc="name">Apple's speech model follows it</span>
+                            <span class="row-desc" data-language-desc="name">Apple may download speech data for this language</span>
                         </label>
                         <span class="setup-act">
                             <select class="select select-language" id="setup-language" data-language disabled>
@@ -204,7 +204,7 @@
             <div class="setup-step" data-step="dictation" hidden>
                 <header class="head">
                     <h1 tabindex="-1">Set up dictation</h1>
-                    <p class="setup-lead">Hold Ctrl+Win and talk. Speech stays on this PC.</p>
+                    <p class="setup-lead">Ctrl+Win downloads the model on first use. Dictation runs locally, but copied text may sync.</p>
                 </header>
                 <ul class="rows setup-rows">
                     <li class="setup-row" data-row="mic">
@@ -221,11 +221,11 @@
                     <li class="setup-row" data-row="model">
                         <span class="setup-bitty" data-bitty="dusty"></span>
                         <span class="row-text">
-                            <span class="row-label">Speech model</span>
-                            <span class="row-desc" data-desc>670 MB, just once</span><progress class="meter-bar setup-progress" max="1" value="0" aria-label="Speech model download" hidden></progress>
+                            <span class="row-label">Speech model (670 MB)</span>
+                            <span class="row-desc" data-desc>From Hugging Face</span><progress class="meter-bar setup-progress" max="1" value="0" aria-label="Speech model download" hidden></progress>
                         </span>
                         <span class="setup-act">
-                            <button class="secondary small" type="button" data-act="main">Download (670 MB)</button>
+                            <button class="secondary small" type="button" data-act="main">Download</button>
                             <span class="ok-mark" hidden><span class="ok-dot"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 12.5 4 4 8-9"/></svg></span>Ready</span>
                         </span>
                     </li>
@@ -478,7 +478,7 @@
                     <label class="row">
                         <span class="row-text">
                             <span class="row-label">Remember what I copy</span>
-                            <span class="row-desc">Last 50; skips passwords</span>
+                            <span class="row-desc">Last 50, even unmarked passwords</span>
                         </span>
                         <input class="switch" type="checkbox" data-pref="clipboard-history" disabled>
                     </label>
@@ -526,7 +526,7 @@
             <button class="back" type="button" data-back><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>Home</button>
             <header class="head">
                 <h1 id="keys-title">Saved keys</h1>
-                <p class="status" id="keys-status" role="status" aria-live="polite" data-idle="Safe and searchable"></p>
+                <p class="status" id="keys-status" role="status" aria-live="polite" data-idle="Stored in your system key store"></p>
             </header>
 
             <div class="keys-bar">

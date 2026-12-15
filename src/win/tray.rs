@@ -28,6 +28,9 @@ const MENU: &str = r#"[
 const ICON_PNG: &[u8] = include_bytes!("../../icon.iconset/icon_32x32.png");
 
 pub fn create(data_dir: &Path, on_click: StatusItemHandler) -> Result<u32, String> {
+    // Runs before anything else on first launch, so the folder may not exist yet.
+    std::fs::create_dir_all(data_dir)
+        .map_err(|err| format!("could not create the data folder: {err}"))?;
     let icon = data_dir.join("tray.ico");
     std::fs::write(&icon, super::ico::from_png(ICON_PNG, 32))
         .map_err(|err| format!("could not write the tray icon: {err}"))?;

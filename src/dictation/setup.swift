@@ -9,10 +9,7 @@ var speechModel = "checking"
 
 enum Permissions {
     // Screen Recording granted after launch only works once Bitties is reopened.
-    private static let screenAtLaunch = CGPreflightScreenCaptureAccess()
-    private static var screenWorks = false
-    private static var screenChecking = false
-    private static var screenCheckedAt = Date.distantPast
+    static let screenAtLaunch = CGPreflightScreenCaptureAccess()
     private static var asked = Set<String>()
 
     static func micState() -> String {
@@ -23,41 +20,10 @@ enum Permissions {
         }
     }
 
-    // allowed, checking, relaunch (switched on, not working yet) or off.
+    // Setup must never capture the user's desktop just to check a permission.
     static func screenState() -> String {
         guard CGPreflightScreenCaptureAccess() else { return "off" }
-        guard screenAtLaunch else { return "relaunch" }
-        if screenWorks { return "allowed" }
-        let checkedOnce = screenCheckedAt != Date.distantPast
-        checkScreen()
-        return checkedOnce ? "relaunch" : "checking"
-    }
-
-    // Preflight can say yes before a relaunch, so one real throwaway screenshot decides.
-    private static func checkScreen() {
-        guard !screenChecking, Date().timeIntervalSince(screenCheckedAt) > 4 else { return }
-        screenChecking = true
-        DispatchQueue.global(qos: .utility).async {
-            let file = NSTemporaryDirectory() + "bitties-screencheck-\(getpid()).jpg"
-            let task = Process()
-            task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            task.arguments = ["-x", "-t", "jpg", file]
-            var ok = false
-            if (try? task.run()) != nil {
-                task.waitUntilExit()
-                let size = ((try? FileManager.default.attributesOfItem(atPath: file))?[.size] as? Int) ?? 0
-                ok = task.terminationStatus == 0 && size > 0
-            }
-            try? FileManager.default.removeItem(atPath: file)
-            DispatchQueue.main.async {
-                screenChecking = false
-                screenCheckedAt = Date()
-                if ok {
-                    screenWorks = true
-                    report()
-                }
-            }
-        }
+        return screenAtLaunch ? "allowed" : "relaunch"
     }
 
     // One `perms` event with every row's state, as a JSON object in `text`.

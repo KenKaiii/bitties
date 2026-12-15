@@ -83,6 +83,9 @@ enum Capture {
            (try? smaller.write(to: URL(fileURLWithPath: path), options: .atomic)) != nil {
             data = smaller
         }
+        let file = URL(fileURLWithPath: path)
+        MediaRetention.prune(file.deletingLastPathComponent(), clips: false)
+        MediaRetention.mark(file)
         let item = NSPasteboardItem()
         item.setData(data, forType: .png)
         item.setString(path, forType: .string)

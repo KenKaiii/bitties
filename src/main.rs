@@ -1,8 +1,9 @@
 use electrobun::{Core, Rect, WebviewCallbacks, WebviewOptions, WindowCallbacks, WindowOptions};
+use std::collections::VecDeque;
 use std::ffi::c_char;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock, PoisonError, mpsc};
+use std::sync::{Condvar, Mutex, Once, OnceLock, PoisonError, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -39,21 +40,13 @@ mod win;
 )]
 mod win {
     pub mod draw;
+    pub mod manifest;
     pub mod sketch;
 }
 #[cfg(all(test, not(windows)))]
 #[path = "win/ico.rs"]
 #[allow(dead_code)]
 mod win_ico;
-#[cfg(all(test, not(windows)))]
-#[path = "win/manifest.rs"]
-#[allow(
-    dead_code,
-    clippy::cast_possible_truncation,
-    clippy::cast_precision_loss,
-    clippy::cast_sign_loss
-)]
-mod win_manifest;
 #[cfg(all(test, not(windows)))]
 #[path = "win/resample.rs"]
 #[allow(
@@ -381,7 +374,7 @@ fn create_ui() {
 // Saved switches for the helper, and switch states so the launcher shows them from its first press.
 fn send_helper_state() {
     send_prefs_to_helper();
-    thread::spawn(send_utility_states);
+    request_utility_states();
 }
 
 fn lock_prefs() -> std::sync::MutexGuard<'static, prefs::Prefs> {
@@ -395,7 +388,7 @@ fn load_saved_state(data_dir: &Path) {
     *lock_prefs() = prefs;
     // A timed Keep awake turns itself off; the page follows.
     utilities::on_keep_awake_end(|| {
-        thread::spawn(send_utility_states);
+        request_utility_states();
     });
     *lock_setup() = setup::Setup::load(&setup::Setup::path(data_dir));
 }
@@ -420,7 +413,25 @@ fn save_setup(change: impl FnOnce(setup::Setup) -> setup::Setup) {
         setup.save(&setup::Setup::path(&state.data_dir))
     };
     if let Err(err) = saved {
-        eprintln!("[bitties] could not save setup: {err}");
+        warn_save_failed(
+            "Setup progress wasn't saved. You may see these steps again next time.",
+            &err,
+        );
+    }
+}
+
+fn warn_save_failed(message: &str, err: &std::io::Error) {
+    eprintln!("[bitties] {message} {err}");
+    if let Some(state) = APP_STATE.get() {
+        let _ = state.core.show_message_box(electrobun::MessageBoxOptions {
+            box_type: "warning",
+            title: "Bitties",
+            message,
+            detail: "Check available space and folder permissions, then try again.",
+            buttons: &["OK"],
+            default_id: 0,
+            cancel_id: 0,
+        });
     }
 }
 
@@ -441,22 +452,20 @@ fn save_prefs(change: impl FnOnce(&mut prefs::Prefs) -> bool) -> bool {
     let Some(state) = APP_STATE.get() else {
         return false;
     };
-    let saved = {
-        let mut prefs = lock_prefs();
-        if !change(&mut prefs) {
-            return false;
-        }
-        prefs.save(&prefs::Prefs::path(&state.data_dir))
-    };
-    if let Err(err) = saved {
-        eprintln!("[bitties] could not save prefs: {err}");
-    }
-    true
+    let result = lock_prefs().change_and_save(&prefs::Prefs::path(&state.data_dir), change);
+    result.unwrap_or_else(|err| {
+        warn_save_failed(
+            "Couldn't save that setting. The previous setting is still in use.",
+            &err,
+        );
+        false
+    })
 }
 
 // Saves the switch, tells the helper, and echoes the saved state back to the page.
 fn set_pref(name: &str, on: bool) {
     if !save_prefs(|prefs| prefs.set(name, on)) {
+        send_prefs();
         return;
     }
     dictation::send(&format!("pref {name} {}", if on { "on" } else { "off" }));
@@ -473,11 +482,11 @@ fn set_dictation_language(id: &str) {
 
 // A running Keep awake switches to the new mode straight away.
 fn set_keep_awake_mode(mode: utilities::KeepAwakeMode) {
-    save_prefs(|prefs| {
+    if save_prefs(|prefs| {
         prefs.keep_awake_mode = mode;
         true
-    });
-    if let Err(err) = utilities::set_keep_awake_mode(mode) {
+    }) && let Err(err) = utilities::set_keep_awake_mode(mode)
+    {
         send_utility_error(Toggle::KeepAwake.id(), &err);
     }
     send_prefs();
@@ -621,8 +630,10 @@ fn pick_file_to_convert() {
     let Some(state) = APP_STATE.get() else {
         return;
     };
+    // Windows' dialog doesn't expand "~".
+    let start = state.home_dir.to_string_lossy();
     let options = electrobun::OpenFileDialogOptions {
-        starting_folder: "~/",
+        starting_folder: &start,
         allowed_file_types: "*",
         can_choose_files: true,
         can_choose_directory: false,
@@ -1022,7 +1033,7 @@ extern "C" fn allow_app_navigation(_webview_id: u32, url: *const c_char) -> u32 
 }
 
 fn is_app_url(url: &str) -> bool {
-    url.starts_with("views://")
+    url == "views://mainview/index.html"
 }
 
 #[derive(Debug, PartialEq, serde::Deserialize)]
@@ -1044,7 +1055,10 @@ struct HostMessage {
 }
 
 // Receives `window.__electrobunSendToHost(...)` calls from the webview.
-extern "C" fn webview_event_bridge(_webview_id: u32, message: *const c_char) {
+extern "C" fn webview_event_bridge(webview_id: u32, message: *const c_char) {
+    if MAIN_WEBVIEW_ID.get() != Some(&webview_id) {
+        return;
+    }
     let Some(message) = parse_host_message(&electrobun::c_string_to_string(message)) else {
         return;
     };
@@ -1076,7 +1090,7 @@ extern "C" fn webview_event_bridge(_webview_id: u32, message: *const c_char) {
             }
         }
         "utilities-refresh" => {
-            thread::spawn(send_utility_states);
+            request_utility_states();
         }
         "keep-awake-mode" => {
             if let Some(mode) = message
@@ -1100,18 +1114,19 @@ extern "C" fn webview_event_bridge(_webview_id: u32, message: *const c_char) {
         }
         "clean" => {
             if let (Some(op), Some(req)) = (message.op, message.req) {
-                thread::spawn(move || {
-                    let result = clean::app::handle(&op, &message.args);
-                    eval_in_ui(&reply_js("onClean", req, &result));
-                });
+                host_read(
+                    "clean",
+                    "onClean",
+                    clean::app::handle,
+                    op,
+                    req,
+                    message.args,
+                );
             }
         }
         "keys" => {
             if let (Some(op), Some(req)) = (message.op, message.req) {
-                thread::spawn(move || {
-                    let result = keys::handle(&op, &message.args);
-                    eval_in_ui(&reply_js("onKeys", req, &result));
-                });
+                host_read("keys", "onKeys", keys::handle, op, req, message.args);
             }
         }
         "mixer-list" => dictation::send("mixer-list"),
@@ -1192,6 +1207,157 @@ fn parse_host_message(raw: &str) -> Option<HostMessage> {
     }
     let detail = electrobun::json_string_field(raw, "detail")?;
     serde_json::from_str(&detail).ok()
+}
+
+// Home refreshes can arrive faster than the `defaults` reads finish. One reader runs at a time, and
+// a request made meanwhile makes it go round once more, rather than piling up a thread per request.
+struct Coalesce {
+    busy: AtomicBool,
+    again: AtomicBool,
+}
+
+impl Coalesce {
+    /// True when the caller should start the worker.
+    fn ask(&self) -> bool {
+        self.again.store(true, Ordering::SeqCst);
+        !self.busy.swap(true, Ordering::SeqCst)
+    }
+
+    fn run(&self, round: impl Fn()) {
+        loop {
+            while self.again.swap(false, Ordering::SeqCst) {
+                round();
+            }
+            self.busy.store(false, Ordering::SeqCst);
+            // A request that landed after the last check starts the next round itself.
+            if !self.again.load(Ordering::SeqCst) || self.busy.swap(true, Ordering::SeqCst) {
+                return;
+            }
+        }
+    }
+}
+
+static UTILITY_STATES: Coalesce = Coalesce {
+    busy: AtomicBool::new(false),
+    again: AtomicBool::new(false),
+};
+
+// Reads the page repeats (Clean's timers, Keys opening) each get one worker, and a repeat still
+// waiting shares its reply. So a read stuck behind a prompt or a slow command doesn't pile up threads.
+type ReadHandler = fn(&str, &serde_json::Value) -> Result<serde_json::Value, String>;
+
+struct ReadLane {
+    source: &'static str,
+    op: &'static str,
+    reply: &'static str,
+    handle: ReadHandler,
+    queue: Mutex<VecDeque<(serde_json::Value, Vec<u64>)>>,
+    wake: Condvar,
+    started: Once,
+}
+
+const fn read_lane(
+    source: &'static str,
+    op: &'static str,
+    reply: &'static str,
+    handle: ReadHandler,
+) -> ReadLane {
+    ReadLane {
+        source,
+        op,
+        reply,
+        handle,
+        queue: Mutex::new(VecDeque::new()),
+        wake: Condvar::new(),
+        started: Once::new(),
+    }
+}
+
+static READ_LANES: [ReadLane; 7] = [
+    read_lane("clean", "stats", "onClean", clean::app::handle),
+    read_lane("clean", "scan", "onClean", clean::app::handle),
+    read_lane("clean", "services", "onClean", clean::app::handle),
+    read_lane("clean", "deep", "onClean", clean::app::handle),
+    read_lane("clean", "sweep", "onClean", clean::app::handle),
+    read_lane("clean", "settings_get", "onClean", clean::app::handle),
+    read_lane("keys", "list", "onKeys", keys::handle),
+];
+
+// Reads the page repeats go through their lane; any other request keeps a thread of its own.
+fn host_read(
+    source: &'static str,
+    reply: &'static str,
+    handle: ReadHandler,
+    op: String,
+    req: u64,
+    args: serde_json::Value,
+) {
+    match read_lane_for(source, &op) {
+        Some(lane) => queue_read(lane, args, req),
+        None => {
+            thread::spawn(move || {
+                let result = handle(&op, &args);
+                eval_in_ui(&reply_js(reply, req, &result));
+            });
+        }
+    }
+}
+
+fn read_lane_for(source: &str, op: &str) -> Option<usize> {
+    READ_LANES
+        .iter()
+        .position(|lane| lane.source == source && lane.op == op)
+}
+
+fn queue_read(lane: usize, args: serde_json::Value, req: u64) {
+    let state = &READ_LANES[lane];
+    state.started.call_once(|| {
+        thread::spawn(move || read_lane_worker(lane));
+    });
+    let mut queue = state.queue.lock().unwrap_or_else(PoisonError::into_inner);
+    push_read_request(&mut queue, args, req);
+    drop(queue);
+    state.wake.notify_one();
+}
+
+// A repeat of a request still waiting shares its reply instead of queuing again.
+fn push_read_request(
+    queue: &mut VecDeque<(serde_json::Value, Vec<u64>)>,
+    args: serde_json::Value,
+    req: u64,
+) {
+    match queue.iter_mut().find(|(queued, _)| *queued == args) {
+        Some((_, reqs)) => reqs.push(req),
+        None => queue.push_back((args, vec![req])),
+    }
+}
+
+fn read_lane_worker(lane: usize) {
+    let state = &READ_LANES[lane];
+    loop {
+        let (args, reqs) = {
+            let mut queue = state.queue.lock().unwrap_or_else(PoisonError::into_inner);
+            loop {
+                if let Some(job) = queue.pop_front() {
+                    break job;
+                }
+                queue = state
+                    .wake
+                    .wait(queue)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+        };
+        let result = (state.handle)(state.op, &args);
+        for req in reqs {
+            eval_in_ui(&reply_js(state.reply, req, &result));
+        }
+    }
+}
+
+fn request_utility_states() {
+    if UTILITY_STATES.ask() {
+        thread::spawn(|| UTILITY_STATES.run(send_utility_states));
+    }
 }
 
 fn send_utility_states() {
@@ -1539,6 +1705,41 @@ fn shut_down() {
 
 #[cfg(test)]
 mod tests {
+    use super::Coalesce;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn repeated_read_polls_wait_as_one_request() {
+        use super::push_read_request;
+        use serde_json::json;
+        let mut queue = std::collections::VecDeque::new();
+        push_read_request(&mut queue, json!(null), 1);
+        push_read_request(&mut queue, json!(null), 2);
+        push_read_request(&mut queue, json!({"cached": true}), 3);
+        assert_eq!(
+            queue.len(),
+            2,
+            "same args share one entry, different args get their own"
+        );
+        assert_eq!(queue[0].1, vec![1, 2]);
+        assert_eq!(queue[1].1, vec![3]);
+    }
+
+    #[test]
+    fn requests_made_during_a_read_queue_behind_it_instead_of_starting_more() {
+        let c = Coalesce {
+            busy: AtomicBool::new(false),
+            again: AtomicBool::new(false),
+        };
+        assert!(c.ask(), "the first request starts a worker");
+        assert!(!c.ask(), "a request during the read starts nothing");
+        assert!(!c.ask(), "nor does a third");
+        let rounds = std::cell::Cell::new(0);
+        c.run(|| rounds.set(rounds.get() + 1));
+        assert_eq!(rounds.get(), 1, "the queued requests share one more round");
+        assert!(c.ask(), "a later request starts a worker again");
+    }
+
     #[test]
     fn app_menu_has_the_edit_roles_text_fields_need() {
         let menu: serde_json::Value = serde_json::from_str(APP_MENU).unwrap();
@@ -1975,6 +2176,9 @@ mod tests {
     #[test]
     fn only_bundled_pages_may_load() {
         assert!(is_app_url("views://mainview/index.html"));
+        assert!(!is_app_url("views://other/index.html"));
+        assert!(!is_app_url("views://mainview/index.html?setup=1"));
+        assert!(!is_app_url("views://mainview/../other/index.html"));
         assert!(!is_app_url("https://example.com"));
         assert!(!is_app_url("file:///etc/passwd"));
         assert!(!is_app_url(""));

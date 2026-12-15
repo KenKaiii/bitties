@@ -1,3 +1,10 @@
+.env
+.env.*
+!.env.example
+*.p12
+*.pfx
+*.key
+*.pem
 .hutch/
 .cottontail-tmp/
 node_modules/

@@ -20,7 +20,7 @@ mod draw;
 mod history;
 mod ico;
 mod keyboard;
-mod manifest;
+pub(super) mod manifest;
 mod mixer;
 mod model;
 mod overlay;

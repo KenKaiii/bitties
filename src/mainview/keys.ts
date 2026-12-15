@@ -377,7 +377,7 @@ export function setupKeys(send: Send, react: React = () => {}) {
 		}
 		withRow(id, "toggle", () =>
 			request<string>("reveal", entryArgs(entry)).then((value) => {
-				revealed.set(id, value);
+				if (visible && !locked) revealed.set(id, value);
 			}),
 		);
 	}
@@ -557,6 +557,13 @@ export function setupKeys(send: Send, react: React = () => {}) {
 	function lock(err: LockedError) {
 		window.clearTimeout(idleTimer);
 		locked = err;
+		for (const waiting of pending.values()) {
+			window.clearTimeout(waiting.timer);
+			waiting.reject(err);
+		}
+		pending.clear();
+		clientOptions.replaceChildren();
+		search.value = "";
 		entries = [];
 		loaded = true;
 		revealed.clear();
@@ -620,5 +627,6 @@ export function setupKeys(send: Send, react: React = () => {}) {
 		},
 	};
 
-	return { setVisible, handlers };
+	const shareLock = () => lock(new LockedError(`Share-safe locked Keys. Use ${words.unlock}.`));
+	return { setVisible, handlers, shareLock };
 }

@@ -36,7 +36,7 @@ type DeepCategory = "caches" | "projects" | "mobile" | "models";
 interface DeepRow extends Suggestion {
 	category: DeepCategory;
 	upTo: boolean;
-	removal: "delete" | "trash";
+	removal: "delete" | "trash" | "simulator";
 }
 
 interface DeepStatus {
@@ -258,7 +258,9 @@ export function setupClean(send: Send, react: React = () => {}) {
 		return rows.sort((a, b) => Number(b.recommended) - Number(a.recommended));
 	};
 	const runningTicked = (s: Suggestion) => runningChoice.get(s.key) ?? s.recommended;
-	const deepTicked = (r: DeepRow) => deepChoice.get(r.key) ?? r.recommended;
+	const choiceKey = (r: DeepRow) => (r.removal === "simulator" ? r.id : r.key);
+	const deepTicked = (r: DeepRow) =>
+		deepChoice.get(choiceKey(r)) ?? (r.removal !== "simulator" && r.recommended);
 	const deepBusy = () => Boolean(deep && (deep.scanning || deep.cleaning));
 	const busy = () => closing || (view === "disk" && deepBusy());
 
@@ -298,6 +300,7 @@ export function setupClean(send: Send, react: React = () => {}) {
 		ticked: (row: T) => boolean,
 		outcomeKeys: string[],
 		onToggle: (on: boolean) => void,
+		bulk = rows,
 	): { group: HTMLLIElement; items: HTMLUListElement; sync: () => void } {
 		for (const rowKey of outcomeKeys) {
 			if (autoOpened.has(rowKey)) continue;
@@ -310,12 +313,13 @@ export function setupClean(send: Send, react: React = () => {}) {
 		const box = el("input", "check");
 		box.type = "checkbox";
 		box.id = id;
-		box.disabled = busy();
+		box.disabled = busy() || !bulk.length;
+		if (bulk.length !== rows.length) box.title = "Select simulators individually";
 		box.setAttribute("data-focus", `group:${key}`);
 		const sync = () => {
-			const count = rows.filter(ticked).length;
-			box.checked = count === rows.length;
-			box.indeterminate = count > 0 && count < rows.length;
+			const count = bulk.filter(ticked).length;
+			box.checked = count > 0 && count === bulk.length;
+			box.indeterminate = count > 0 && count < bulk.length;
 		};
 		sync();
 		box.addEventListener("change", () => onToggle(box.checked));
@@ -464,6 +468,7 @@ export function setupClean(send: Send, react: React = () => {}) {
 	}
 
 	function renderDeep() {
+		if (view === "disk") resetConfirm();
 		const d = deep;
 		const run = d?.cleaning;
 		deepProgress.hidden = !(d?.scanning || run);
@@ -496,6 +501,7 @@ export function setupClean(send: Send, react: React = () => {}) {
 				const rows = d?.rows.filter((r) => r.category === category) ?? [];
 				if (!rows.length) continue;
 				const title = CATEGORY_TITLES[category];
+				const bulk = rows.filter((r) => r.removal !== "simulator");
 				const upTo = rows.some((r) => r.upTo) ? "up to " : "";
 				const size = rows.reduce((sum, r) => sum + r.disk, 0);
 				const { group, items, sync } = checkGroup(
@@ -506,20 +512,26 @@ export function setupClean(send: Send, react: React = () => {}) {
 					deepTicked,
 					rows.filter((r) => outcomes[r.key]).map((r) => `disk:${r.key}`),
 					(on) => {
-						for (const row of rows) deepChoice.set(row.key, on);
+						for (const row of bulk) deepChoice.set(row.key, on);
 						resetConfirm();
 						renderDeep();
 					},
+					bulk,
 				);
 				for (const row of rows) {
 					const rowSize = `${row.upTo ? "up to " : ""}${bytes(row.disk)}`;
-					const lead = row.removal === "trash" ? "To the Trash" : "Rebuilds when needed";
+					const lead =
+						row.removal === "simulator"
+							? "Permanently deletes all data"
+							: row.removal === "trash"
+								? "To the Trash"
+								: "Rebuilds when needed";
 					const { item, actions } = checkRow(
 						row,
 						deepTicked(row),
 						rowSize,
 						(on) => {
-							deepChoice.set(row.key, on);
+							deepChoice.set(choiceKey(row), on);
 							sync();
 							resetConfirm();
 							updateFooter();
@@ -579,7 +591,9 @@ export function setupClean(send: Send, react: React = () => {}) {
 			goButton.textContent = deep?.cleaning
 				? "Cleaning…"
 				: confirming
-					? `Yes, clean ${ticked.length}`
+					? ticked.some((r) => r.removal === "simulator")
+						? "Delete permanently"
+						: `Yes, clean ${ticked.length}`
 					: ticked.length
 						? `Free ${upTo}${bytes(total)}`
 						: "Nothing ticked";
@@ -766,9 +780,12 @@ export function setupClean(send: Send, react: React = () => {}) {
 	}
 
 	function cleanTicked() {
-		const ids = (deep?.rows ?? []).filter(deepTicked).map((r) => r.id);
+		const picked = (deep?.rows ?? []).filter(deepTicked);
+		const ids = picked.map((r) => r.id);
+		const permanent = picked.filter((r) => r.removal === "simulator").map((r) => r.id);
+		for (const id of permanent) deepChoice.delete(id);
 		confirming = false;
-		request<DeepStatus>("deep_run", { ids })
+		request<DeepStatus>("deep_run", { ids, permanent })
 			.then((result) => {
 				deep = result;
 				show("");
@@ -791,12 +808,16 @@ export function setupClean(send: Send, react: React = () => {}) {
 		} else {
 			const ticked = (deep?.rows ?? []).filter(deepTicked);
 			const trashed = ticked.filter((r) => r.removal === "trash").length;
-			const deleted = ticked.length - trashed;
+			const simulators = ticked.filter((r) => r.removal === "simulator").length;
+			const deleted = ticked.length - trashed - simulators;
 			const parts = [
+				simulators
+					? `Permanently delete ${simulators} simulator${simulators === 1 ? "" : "s"} and all app data. This cannot be undone`
+					: "",
 				deleted ? `${deleted} deleted (they rebuild when needed)` : "",
 				trashed ? `${trashed} moved to the Trash` : "",
 			].filter(Boolean);
-			show(`Clean ${ticked.length}? ${parts.join(", ")}.`);
+			show(`Clean ${ticked.length}? ${parts.join(". ")}.`, simulators ? "error" : "neutral");
 		}
 		updateFooter();
 		cancelButton.focus();

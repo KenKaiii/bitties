@@ -113,14 +113,13 @@ impl Target {
         }
     }
 
-    /// What the log calls it (the same name the panel showed).
-    fn label(&self) -> String {
+    fn label(&self) -> &'static str {
         match self {
-            Target::Procs { target, .. } => target.title.clone(),
-            Target::Container { name, .. } => format!("Container: {name}"),
-            Target::Model { name, .. } => format!("Ollama model: {name}"),
-            Target::DockerDisk { key, .. } => key.clone(),
-            Target::Deep { item } => item.title.clone(),
+            Target::Procs { .. } => "process group",
+            Target::Container { .. } => "container",
+            Target::Model { .. } => "model",
+            Target::DockerDisk { .. } => "Docker disk item",
+            Target::Deep { .. } => "old files",
         }
     }
 }
@@ -158,10 +157,8 @@ pub struct CleanState {
     pub alerts: Mutex<AlertState>,
     seq: AtomicU64,
     pub log: Log,
-    /// What the log last said each list held (key -> title), so it only
-    /// notes what appeared or went away, not every refresh.
-    logged_procs: Mutex<HashMap<String, String>>,
-    logged_services: Mutex<HashMap<String, String>>,
+    logged_procs: Mutex<HashSet<String>>,
+    logged_services: Mutex<HashSet<String>>,
     /// The latest Deep clean look (it only runs when asked).
     deep: Mutex<DeepStatus>,
     /// When Deep clean progress was last pushed to the page.
@@ -197,8 +194,8 @@ impl CleanState {
             alerts: Mutex::new(AlertState::default()),
             seq: AtomicU64::new(1),
             log,
-            logged_procs: Mutex::new(HashMap::new()),
-            logged_services: Mutex::new(HashMap::new()),
+            logged_procs: Mutex::new(HashSet::new()),
+            logged_services: Mutex::new(HashSet::new()),
             deep: Mutex::new(DeepStatus::default()),
             deep_pushed: Mutex::new(None),
             events,
@@ -278,65 +275,27 @@ fn settings_line(s: &Settings) -> String {
     )
 }
 
-fn kind_name(kind: Kind) -> String {
-    serde_json::to_value(kind)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_default()
-}
-
-/// Logs what's new in a list since the last time it was logged, and what
-/// went away. Unchanged items stay silent.
-fn log_list_changes(
-    log: &Log,
-    logged: &Mutex<HashMap<String, String>>,
-    suggestions: &[Suggestion],
-) {
+fn log_list_changes(log: &Log, logged: &Mutex<HashSet<String>>, suggestions: &[Suggestion]) {
     let mut logged = lock(logged);
-    let now: HashMap<String, String> = suggestions
-        .iter()
-        .map(|s| (s.key.clone(), s.title.clone()))
-        .collect();
-    let mut gone: Vec<&String> = logged
-        .iter()
-        .filter(|(k, _)| !now.contains_key(*k))
-        .map(|(_, t)| t)
-        .collect();
-    gone.sort();
-    for title in gone {
-        log.info(format!("No longer suggesting \"{title}\""));
-    }
-    for s in suggestions.iter().filter(|s| !logged.contains_key(&s.key)) {
-        let size = if s.disk > 0 {
-            format!("{} disk", fmt_bytes(s.disk))
-        } else {
-            fmt_bytes(s.memory)
-        };
+    let now: HashSet<String> = suggestions.iter().map(|s| s.key.clone()).collect();
+    if *logged != now {
         log.info(format!(
-            "Suggesting \"{}\" ({}): {}, {size}, CPU {:.0}%{}{}",
-            s.title,
-            kind_name(s.kind),
-            s.reason,
-            s.cpu,
-            if s.recommended { ", pre-ticked" } else { "" },
-            s.note
-                .as_deref()
-                .map(|n| format!(", note: {n}"))
-                .unwrap_or_default(),
+            "Suggestions: {} added, {} removed",
+            now.difference(&logged).count(),
+            logged.difference(&now).count()
         ));
+        *logged = now;
     }
-    *logged = now;
 }
 
-/// How a close went, for the log.
-fn outcome_entry(outcome: &Outcome) -> (crate::clean::log::Level, &'static str, &str) {
+fn outcome_entry(outcome: &Outcome) -> (crate::clean::log::Level, &'static str) {
     use crate::clean::log::Level as L;
     match outcome {
-        Outcome::Closed { message, .. } => (L::Info, "Closed", message),
-        Outcome::StillRunning { message } => (L::Warn, "Still running after asking", message),
-        Outcome::NeedsForce { message } => (L::Warn, "Needs force close", message),
-        Outcome::Refused { message } => (L::Warn, "Refused to close", message),
-        Outcome::Failed { message } => (L::Error, "Failed to close", message),
+        Outcome::Closed { .. } => (L::Info, "Closed"),
+        Outcome::StillRunning { .. } => (L::Warn, "Still running after asking"),
+        Outcome::NeedsForce { .. } => (L::Warn, "Needs force close"),
+        Outcome::Refused { .. } => (L::Warn, "Refused to close"),
+        Outcome::Failed { .. } => (L::Error, "Failed to close"),
     }
 }
 
@@ -510,7 +469,6 @@ fn do_scan(state: &CleanState) -> ScanResult {
             Target::Procs {
                 key: g.key.clone(),
                 target: ProcTarget {
-                    title: g.title.clone(),
                     members,
                     app_pid: g.app_pid,
                 },
@@ -532,7 +490,6 @@ fn do_scan(state: &CleanState) -> ScanResult {
                 Target::Procs {
                     key: g.key.clone(),
                     target: ProcTarget {
-                        title: g.title.clone(),
                         members,
                         app_pid: g.app_pid,
                     },
@@ -947,7 +904,7 @@ pub struct DeepRow {
     category: deepclean::Category,
     /// The size is a ceiling (pnpm keeps what projects use).
     up_to: bool,
-    /// "delete" or "trash": what cleaning does to it.
+    /// "delete", "simulator" or "trash": what cleaning does to it.
     removal: &'static str,
 }
 
@@ -1128,18 +1085,6 @@ fn run_deep_scan(state: &CleanState) {
     let mut rows = Vec::new();
     let mut targets = HashMap::new();
     for (i, item) in items.into_iter().enumerate() {
-        state.log.info(format!(
-            "Deep clean found \"{}\" ({:?}): {}, {}{}{}",
-            item.title,
-            item.group,
-            item.reason,
-            fmt_bytes(item.bytes),
-            if item.recommended { ", pre-ticked" } else { "" },
-            item.note
-                .as_deref()
-                .map(|n| format!(", note: {n}"))
-                .unwrap_or_default(),
-        ));
         let id = format!("c{seq}-{i}");
         rows.push(DeepRow::new(id.clone(), &item));
         targets.insert(
@@ -1203,9 +1148,17 @@ fn clean_deep(state: &CleanState, item: &deepclean::Item) -> Outcome {
 /// Starts cleaning these Deep clean rows, one at a time, on a background
 /// thread. The tab watches through pushed progress; reloading the page
 /// doesn't stop it.
-fn deep_clean_run(state: &'static CleanState, ids: &[String]) -> Result<DeepStatus, String> {
+fn deep_clean_run(
+    state: &'static CleanState,
+    ids: &[String],
+    confirmed: &[String],
+) -> Result<DeepStatus, String> {
     let picked: Vec<(String, String)> = {
         let targets = lock(&state.targets);
+        let permanent = ids.iter().filter(|id| matches!(targets.get(*id), Some(Target::Deep {item}) if matches!(item.removal, deepclean::Removal::Simulator { .. })));
+        if !permanent.eq(confirmed) {
+            return Err("Confirm permanent simulator deletion first.".into());
+        }
         ids.iter()
             .filter_map(|id| match targets.get(id) {
                 Some(Target::Deep { item }) => Some((id.clone(), item.key.clone())),
@@ -1382,10 +1335,8 @@ fn close_now(state: &CleanState, id: &str, force: bool) -> Outcome {
             }
         }
     };
-    let (level, what, message) = outcome_entry(&outcome);
-    state
-        .log
-        .write(level, &format!("{what} \"{label}\": {message}"));
+    let (level, what) = outcome_entry(&outcome);
+    state.log.write(level, &format!("{what}: {label}"));
     if matches!(outcome, Outcome::Closed { .. }) {
         lock(&state.targets).remove(id);
         if let Target::Deep { item } = &target {
@@ -1451,7 +1402,7 @@ fn set_settings(state: &CleanState, change: &SettingsChange) -> Result<Settings,
         lock(&state.deep).scanned_at = None;
     }
     new.save(&state.settings_path).map_err(|e| {
-        state.log.error(format!("Couldn't save settings: {e}"));
+        state.log.error("Couldn't save settings");
         format!("Couldn't save settings: {e}")
     })?;
     *s = new.clone();
@@ -1464,6 +1415,7 @@ struct Args {
     id: String,
     force: bool,
     ids: Vec<String>,
+    permanent: Vec<String>,
     rescan: bool,
     cached: bool,
 }
@@ -1500,7 +1452,10 @@ fn run_op(state: &'static CleanState, op: &str, args: &Value) -> Result<Value, S
         "sweep" => to_value(lock(&state.sweepable).clone()),
         "fan" => to_value(fan_culprits(state)),
         "deep" => to_value(deep_clean(state, parsed()?.rescan)),
-        "deep_run" => to_value(deep_clean_run(state, &parsed()?.ids)?),
+        "deep_run" => {
+            let a = parsed()?;
+            to_value(deep_clean_run(state, &a.ids, &a.permanent)?)
+        }
         "deep_seen" => {
             lock(&state.deep).last_clean = None;
             Ok(Value::Null)
@@ -1562,7 +1517,7 @@ fn spawn_background(state: &'static CleanState) {
                     let show = i == 0 && alerts_on;
                     state
                         .log
-                        .warn(format!("Leak: {msg}{}", alert_suffix(show, alerts_on)));
+                        .warn(format!("Leak detected{}", alert_suffix(show, alerts_on)));
                     if show {
                         state.notify(&msg);
                     }
@@ -1586,10 +1541,9 @@ fn spawn_background(state: &'static CleanState) {
                 }
                 let alert = lock(&state.alerts).check(&stats, Instant::now());
                 if let Some((_, msg)) = alert {
-                    state.log.warn(format!(
-                        "Alert: {msg}{}",
-                        alert_suffix(alerts_on, alerts_on)
-                    ));
+                    state
+                        .log
+                        .warn(format!("Alert{}", alert_suffix(alerts_on, alerts_on)));
                     if alerts_on {
                         state.notify(msg);
                     }
@@ -1740,6 +1694,20 @@ mod tests {
         assert_eq!(saved.ignored, vec!["docker:redis".to_string()]);
         assert_eq!(Settings::load(&state.settings_path), saved);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn logs_exclude_target_names_and_error_details() {
+        let target = Target::Model {
+            key: "private".into(),
+            name: "private".into(),
+            memory: 0,
+        };
+        assert_eq!(target.label(), "model");
+        let result = Outcome::Failed {
+            message: "sensitive path".into(),
+        };
+        assert_eq!(outcome_entry(&result).1, "Failed to close");
     }
 
     #[test]

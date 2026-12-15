@@ -104,6 +104,11 @@ mod tests {
         let midway = fresh.at_step(2);
         midway.save(&path).unwrap();
         assert_eq!(Setup::load(&path), midway);
+        let tmp = path.with_extension("json.tmp");
+        std::fs::create_dir(&tmp).unwrap();
+        assert!(Setup::finished().save(&path).is_err());
+        assert_eq!(Setup::load(&path), midway);
+        std::fs::remove_dir(tmp).unwrap();
         Setup::finished().save(&path).unwrap();
         assert!(Setup::load(&path).done);
         let _ = std::fs::remove_dir_all(dir);
@@ -136,6 +141,13 @@ mod tests {
         std::fs::write(&path, far).unwrap();
         assert_eq!(Setup::load(&path).step, LAST_STEP);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn permission_poll_does_not_take_a_screenshot() {
+        let setup = include_str!("dictation/setup.swift");
+        assert!(setup.contains("CGPreflightScreenCaptureAccess()"));
+        assert!(!setup.contains("/usr/sbin/screencapture"));
     }
 
     #[test]

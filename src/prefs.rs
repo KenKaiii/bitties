@@ -84,6 +84,20 @@ impl Prefs {
         std::fs::rename(&tmp, path)
     }
 
+    pub fn change_and_save(
+        &mut self,
+        path: &Path,
+        change: impl FnOnce(&mut Self) -> bool,
+    ) -> std::io::Result<bool> {
+        let mut next = self.clone();
+        if !change(&mut next) {
+            return Ok(false);
+        }
+        next.save(path)?;
+        *self = next;
+        Ok(true)
+    }
+
     pub fn get(&self, name: &str) -> Option<bool> {
         match name {
             "tidy-dictation" => Some(self.tidy_dictation),
@@ -203,6 +217,24 @@ mod tests {
         );
         assert_eq!(Prefs::default().keep_awake_mode, KeepAwakeMode::Always);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn failed_changes_leave_the_previous_prefs_live_and_on_disk() {
+        let dir = std::env::temp_dir().join(format!("bitties-retry-{}", std::process::id()));
+        let path = Prefs::path(&dir);
+        let mut prefs = Prefs::default();
+        prefs.save(&path).unwrap();
+        let tmp = path.with_extension("json.tmp");
+        std::fs::create_dir(&tmp).unwrap();
+        let change = |next: &mut Prefs| next.set_dictation_language("fr_FR");
+        assert!(prefs.change_and_save(&path, change).is_err());
+        assert_eq!(prefs, Prefs::default());
+        assert_eq!(Prefs::load(&path), prefs);
+        std::fs::remove_dir(tmp).unwrap();
+        assert!(prefs.change_and_save(&path, change).unwrap());
+        assert_eq!(Prefs::load(&path).dictation_language, "fr_FR");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

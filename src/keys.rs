@@ -3,7 +3,7 @@
 // another (account = client, SEPARATOR, name).
 // The Keychain is the only store; listing reads names only, never the secrets.
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
@@ -14,8 +14,20 @@ const IDLE: Duration = Duration::from_hours(1);
 const LOCKED: &str = "locked:";
 #[cfg_attr(not(windows), allow(dead_code))]
 const NO_HELLO: &str = "nohello:";
-// Wall-clock time, because Instant stops while a Mac sleeps.
-static LAST_USED: Mutex<Option<SystemTime>> = Mutex::new(None);
+static SESSION: LazyLock<Session> = LazyLock::new(Session::default);
+
+#[derive(Default)]
+struct Session {
+    operations: Mutex<()>,
+    access: Mutex<Access>,
+}
+
+#[derive(Default)]
+struct Access {
+    // Wall-clock time, because Instant stops while a Mac sleeps.
+    last_used: Option<SystemTime>,
+    generation: u64,
+}
 
 const MAX_NAME_CHARS: usize = 100;
 // Joins client and key name in a client key's account; names can't contain control characters.
@@ -47,23 +59,62 @@ trait Backend {
 }
 
 pub fn handle(op: &str, args: &Value) -> Result<Value, String> {
-    {
-        // Held through the prompt, so requests arriving together ask only once.
-        let mut last = LAST_USED.lock().unwrap_or_else(PoisonError::into_inner);
-        if needs_unlock(*last, SystemTime::now()) {
-            device::confirm()?;
+    authorized(&SESSION, device::confirm, || run(&mut Keychain, op, args))
+}
+
+fn authorized<T>(
+    session: &Session,
+    confirm: impl FnOnce() -> Result<(), String>,
+    operation: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    // Keep the name check, mutation and any rollback in the same critical section.
+    let _operation = session
+        .operations
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let mut access = session
+        .access
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let generation = access.generation;
+    if needs_unlock(access.last_used, SystemTime::now()) {
+        drop(access);
+        confirm()?;
+        access = session
+            .access
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if access.generation != generation {
+            return Err(locked());
         }
-        *last = Some(SystemTime::now());
     }
-    run(&mut Keychain, op, args)
+    access.last_used = Some(SystemTime::now());
+    drop(access);
+    let result = operation();
+    // A prompt can outlive Share-safe activation. Never reveal a stale reply.
+    if session
+        .access
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .generation
+        != generation
+    {
+        return Err(locked());
+    }
+    result
+}
+
+impl Session {
+    fn invalidate(&self) {
+        let mut access = self.access.lock().unwrap_or_else(PoisonError::into_inner);
+        access.last_used = None;
+        access.generation = access.generation.wrapping_add(1);
+    }
 }
 
 /// Share-safe mode: the next Keys request asks for Touch ID, the password or Windows Hello again.
 pub fn lock_now() {
-    LAST_USED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take();
+    SESSION.invalidate();
 }
 
 // Never unlocked this launch, idle an hour or more, or the clock went backwards.
@@ -71,7 +122,6 @@ fn needs_unlock(last: Option<SystemTime>, now: SystemTime) -> bool {
     last.is_none_or(|last| !matches!(now.duration_since(last), Ok(idle) if idle < IDLE))
 }
 
-#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 fn locked() -> String {
     let how = if cfg!(windows) {
         "Windows Hello"
@@ -189,6 +239,8 @@ mod device {
 
 #[cfg(not(any(target_os = "macos", windows)))]
 mod device {
+    // Same signature as the macOS and Windows checks, which can fail; this one never does.
+    #[allow(clippy::unnecessary_wraps)]
     pub fn confirm() -> Result<(), String> {
         Ok(())
     }
@@ -279,8 +331,12 @@ fn run(backend: &mut impl Backend, op: &str, args: &Value) -> Result<Value, Stri
             }
             let key = key_arg(args, "key")?;
             let (store, from, to) = (new.store, old.account.as_str(), new.account.as_str());
+            let names = backend.names(store)?;
+            if !names.contains(&old.account) {
+                return Err("That key is gone. Reopen Keys and try again.".to_string());
+            }
             if from != to {
-                if name_taken(&backend.names(store)?, to, Some(from)) {
+                if name_taken(&names, to, Some(from)) {
                     return Err(new.taken_message(&label));
                 }
                 backend.rename(store, from, to)?;
@@ -288,9 +344,10 @@ fn run(backend: &mut impl Backend, op: &str, args: &Value) -> Result<Value, Stri
             if let Some(key) = key
                 && let Err(err) = backend.set(store, to, key)
             {
-                // Undo the rename so a failed save leaves the key as it was.
-                if from != to {
-                    let _ = backend.rename(store, to, from);
+                if from != to && backend.rename(store, to, from).is_err() {
+                    return Err(format!(
+                        "{err} Couldn't undo the rename. Reopen Keys and check both names before retrying."
+                    ));
                 }
                 return Err(err);
             }
@@ -460,17 +517,20 @@ impl Backend for Keychain {
             .map_err(Self::error)
     }
 
-    // Marked concealed (nspasteboard.org), so clipboard history, Bitties' included, never keeps it.
     fn copy(&self, text: &str) -> Result<(), String> {
+        use objc2_app_kit::{NSPasteboard, NSPasteboardContentsOptions};
         use objc2_foundation::NSString;
         objc2::rc::autoreleasepool(|_| {
-            let pasteboard = objc2_app_kit::NSPasteboard::generalPasteboard();
-            pasteboard.clearContents();
-            let wrote = pasteboard.setString_forType(
-                &NSString::from_str(text),
-                &NSString::from_str("public.utf8-plain-text"),
-            ) && pasteboard
-                .setString_forType(&NSString::from_str(""), &NSString::from_str(CONCEALED_TYPE));
+            let pasteboard = NSPasteboard::generalPasteboard();
+            pasteboard
+                .prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
+            // Don't publish a secret unless the concealment flag is already in place.
+            let wrote = pasteboard
+                .setString_forType(&NSString::from_str(""), &NSString::from_str(CONCEALED_TYPE))
+                && pasteboard.setString_forType(
+                    &NSString::from_str(text),
+                    &NSString::from_str("public.utf8-plain-text"),
+                );
             if wrote {
                 Ok(())
             } else {
@@ -643,7 +703,11 @@ mod credentials {
             if !same_target(from, to)
                 && let Err(err) = self.delete(store, from)
             {
-                let _ = self.delete(store, to);
+                if self.delete(store, to).is_err() {
+                    return Err(format!(
+                        "{err} Couldn't undo the copy. Reopen Keys and check both names before retrying."
+                    ));
+                }
                 return Err(err);
             }
             Ok(())
@@ -680,6 +744,7 @@ mod tests {
         clients: BTreeMap<String, String>,
         clipboard: RefCell<Option<String>>,
         fail_set: bool,
+        fail_rename_to: Option<String>,
     }
 
     impl Fake {
@@ -716,6 +781,9 @@ mod tests {
             Ok(())
         }
         fn rename(&mut self, store: Store, from: &str, to: &str) -> Result<(), String> {
+            if self.fail_rename_to.as_deref() == Some(to) {
+                return Err("denied".to_string());
+            }
             let items = self.store_mut(store);
             let key = items.remove(from).ok_or("gone")?;
             items.insert(to.to_string(), key);
@@ -961,6 +1029,82 @@ mod tests {
         assert_eq!(run(&mut store, "update", &args), Err("denied".to_string()));
         assert_eq!(store.items.get("OpenAI").map(String::as_str), Some("sk-1"));
         assert!(!store.items.contains_key("Work"));
+    }
+
+    #[test]
+    fn rollback_failure_is_visible_and_a_stale_update_cannot_recreate_a_key() {
+        let mut store = fake(&[("Old", "dummy")]);
+        store.fail_set = true;
+        store.fail_rename_to = Some("Old".into());
+        let args = json!({ "name": "Old", "newName": "New", "key": "replacement" });
+        let error = run(&mut store, "update", &args).unwrap_err();
+        assert!(error.contains("Couldn't undo"));
+        assert!(!error.contains("dummy"));
+        store.fail_set = false;
+        let stale = json!({ "name": "Old", "newName": "Old", "key": "replacement" });
+        assert!(run(&mut store, "update", &stale).is_err());
+        assert_eq!(store.items.len(), 1);
+        assert_eq!(store.items["New"], "dummy");
+    }
+
+    #[test]
+    fn competing_saves_hold_the_operation_lock_until_complete() {
+        use std::sync::{Barrier, Mutex};
+        let session = super::Session::default();
+        let store = Mutex::new(fake(&[]));
+        let start = Barrier::new(2);
+        let add = |name| {
+            start.wait();
+            super::authorized(
+                &session,
+                || Ok(()),
+                || {
+                    assert!(session.operations.try_lock().is_err());
+                    assert!(session.access.try_lock().is_ok());
+                    run(
+                        &mut *store.lock().unwrap(),
+                        "add",
+                        &json!({"name":name,"key":"dummy"}),
+                    )
+                },
+            )
+        };
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| add("Test"));
+            let second = add("test");
+            assert_ne!(first.join().unwrap().is_ok(), second.is_ok());
+        });
+        assert_eq!(store.lock().unwrap().items.len(), 1);
+    }
+
+    #[test]
+    fn share_safe_invalidates_pending_prompts_and_replies() {
+        let session = super::Session::default();
+        let invalidate = || {
+            assert!(session.access.try_lock().is_ok());
+            session.invalidate();
+            Ok(())
+        };
+        let denied: Result<(), _> =
+            super::authorized(&session, invalidate, || panic!("stale prompt"));
+        assert_eq!(denied, Err(super::locked()));
+        assert_eq!(
+            super::authorized(&session, || Ok(()), invalidate),
+            Err(super::locked())
+        );
+        assert!(session.access.lock().unwrap().last_used.is_none());
+    }
+
+    #[test]
+    fn share_safe_forces_new_confirmation() {
+        super::authorized(&super::SESSION, || Ok(()), || Ok(())).unwrap();
+        super::lock_now();
+        let denied: Result<(), _> = super::authorized(
+            &super::SESSION,
+            || Err("locked".into()),
+            || panic!("access without confirmation"),
+        );
+        assert_eq!(denied, Err("locked".into()));
     }
 
     #[test]

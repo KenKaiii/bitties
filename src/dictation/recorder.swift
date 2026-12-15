@@ -9,7 +9,6 @@ final class Recorder: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOut
     enum State { case idle, selecting, starting, recording, stopping }
 
     static let maxDuration: TimeInterval = 5 * 60
-    private static let maxAge: TimeInterval = 24 * 60 * 60
     private static let gifFPS = 10.0
     private static let gifMaxWidth: CGFloat = 800
 
@@ -84,8 +83,9 @@ final class Recorder: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOut
             config.capturesAudio = false
 
             try FileManager.default.createDirectory(at: Self.directory, withIntermediateDirectories: true)
-            Self.prune()
-            let file = Self.directory.appendingPathComponent("clip-\(Int(Date().timeIntervalSince1970 * 1000)).mp4")
+            guard MediaRetention.isDirectory(Self.directory) else { throw CocoaError(.fileWriteNoPermission) }
+            MediaRetention.prune(Self.directory, clips: true)
+            let file = Self.directory.appendingPathComponent("clip-\(UUID().uuidString).mp4")
             let output = SCRecordingOutputConfiguration()
             output.outputURL = file
             output.outputFileType = .mp4
@@ -156,12 +156,13 @@ final class Recorder: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOut
                 let gifFile = file.deletingPathExtension().appendingPathExtension("gif")
                 do {
                     try await Self.writeGIF(from: file, to: gifFile)
-                    try? FileManager.default.removeItem(at: file)
+                    _ = unlink(file.path)
                     clip = gifFile
                 } catch {
                     emit("capture-error", ["message": "GIF failed; copied the MP4: \(error.localizedDescription)"])
                 }
             }
+            MediaRetention.mark(clip)
             let delivered = clip
             DispatchQueue.main.async {
                 writePasteboard { $0.writeObjects([delivered as NSURL]) }
@@ -176,7 +177,7 @@ final class Recorder: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOut
         if let stream, state == .recording {
             Task { try? await stream.stopCapture() }
         }
-        if let file { try? FileManager.default.removeItem(at: file) }
+        if let file { _ = unlink(file.path) }
         reset()
         Sfx.shared.play(.soft)
         emit("capture-error", ["message": Self.describe(error)])
@@ -199,18 +200,6 @@ final class Recorder: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOut
             return "Allow Bitties under Screen Recording in Privacy & Security."
         }
         return "Recording failed: \(nsError.localizedDescription)"
-    }
-
-    // Clips older than a day are deleted when a new recording starts.
-    private static func prune() {
-        let cutoff = Date().addingTimeInterval(-maxAge)
-        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        for file in files where file.lastPathComponent.hasPrefix("clip-") {
-            let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-            if let modified, modified < cutoff {
-                try? FileManager.default.removeItem(at: file)
-            }
-        }
     }
 
     // 10 fps, at most 800 px wide, looping forever.

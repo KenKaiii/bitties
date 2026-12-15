@@ -30,7 +30,6 @@ use super::audio::{self, Sound};
 use super::{after, clipboard, emit, emit_text, on_helper, overlay, select};
 
 const MAX_MS: u32 = 5 * 60 * 1000;
-const MAX_AGE: Duration = Duration::from_hours(24);
 const GIF_MAX_WIDTH: u32 = 800;
 // 100 ns steps between GIF frames: 10 fps.
 const GIF_STEP: i64 = 1_000_000;
@@ -165,8 +164,18 @@ pub fn stop() {
 pub struct Flags {
     // Inside the monitor: left, top, right, bottom.
     crop: (u32, u32, u32, u32),
-    file: PathBuf,
+    dir: PathBuf,
     gif: Option<(u16, u16)>,
+}
+
+impl Flags {
+    fn output_path(&self) -> Result<PathBuf, String> {
+        crate::screenshot::capture_path(
+            &self.dir,
+            "clip",
+            if self.gif.is_some() { "gif" } else { "mp4" },
+        )
+    }
 }
 
 struct Gif {
@@ -190,7 +199,9 @@ impl GraphicsCaptureApiHandler for Clip {
     type Error = String;
 
     fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
-        let Flags { crop, file, gif } = ctx.flags;
+        // Windows may construct the handler before rejecting borderless capture.
+        let file = ctx.flags.output_path()?;
+        let Flags { crop, gif, .. } = ctx.flags;
         let (width, height) = (crop.2 - crop.0, crop.3 - crop.1);
         let (video, gif) = match gif {
             None => {
@@ -300,14 +311,15 @@ fn write_gif(
     (width, height): (u16, u16),
     frames: &Receiver<(Vec<u8>, i64)>,
 ) -> Result<(), String> {
+    let first = frames.recv().map_err(|_| "No frames were recorded.")?;
     let file =
-        std::fs::File::create(path).map_err(|err| format!("Couldn't make the GIF: {err}"))?;
+        std::fs::File::create_new(path).map_err(|err| format!("Couldn't make the GIF: {err}"))?;
     let mut encoder = gif::Encoder::new(BufWriter::new(file), width, height, &[])
         .map_err(|err| format!("Couldn't make the GIF: {err}"))?;
     encoder
         .set_repeat(gif::Repeat::Infinite)
         .map_err(|err| format!("Couldn't make the GIF: {err}"))?;
-    let mut pending: Option<(Vec<u8>, i64)> = None;
+    let mut pending = first;
     let mut write = |mut rgba: Vec<u8>, centiseconds: i64| {
         let mut frame = gif::Frame::from_rgba_speed(width, height, &mut rgba, 10);
         frame.delay = centiseconds.clamp(2, 6000) as u16;
@@ -316,36 +328,14 @@ fn write_gif(
             .map_err(|err| format!("Couldn't make the GIF: {err}"))
     };
     for (rgba, time) in frames {
-        if let Some((previous, at)) = pending.take() {
-            write(previous, (time - at) / 100_000)?;
-        }
-        pending = Some((rgba, time));
+        write(pending.0, (time - pending.1) / 100_000)?;
+        pending = (rgba, time);
     }
-    if let Some((last, _)) = pending {
-        write(last, 10)?;
-    }
-    Ok(())
+    write(pending.0, 10)
 }
 
 pub fn clip_dir() -> PathBuf {
     std::env::temp_dir().join("bitties-clips")
-}
-
-// Clips older than a day are deleted when a new recording starts.
-fn prune(dir: &Path, now: SystemTime) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let cutoff = now.checked_sub(MAX_AGE).unwrap_or(SystemTime::UNIX_EPOCH);
-    for entry in entries.flatten() {
-        let old = entry
-            .metadata()
-            .and_then(|meta| meta.modified())
-            .is_ok_and(|at| at < cutoff);
-        if entry.file_name().to_string_lossy().starts_with("clip-") && old {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
 }
 
 /// The part of `area` on the monitor holding its centre, relative to that monitor, in even sizes for H.264.
@@ -383,17 +373,11 @@ fn start(area: RECT, gif: bool) -> Result<CaptureControl<Clip, String>, String> 
     };
     let crop = crop_on_monitor(area, info.rcMonitor).ok_or("That area is too small to record.")?;
     let dir = clip_dir();
-    std::fs::create_dir_all(&dir)
-        .map_err(|err| format!("Couldn't create {}: {err}", dir.display()))?;
-    let now = SystemTime::now();
-    prune(&dir, now);
-    let ms = now
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
+    crate::screenshot::media_dir(&dir)?;
+    crate::screenshot::prune_captures(&dir, SystemTime::now(), true);
     let flags = Flags {
         crop,
-        file: dir.join(format!("clip-{ms}.{}", if gif { "gif" } else { "mp4" })),
+        dir,
         gif: gif.then(|| gif_size(crop.2 - crop.0, crop.3 - crop.1)),
     };
     let settings = |border| {
@@ -431,6 +415,7 @@ fn finish(control: CaptureControl<Clip, String>) -> Result<PathBuf, String> {
             .join()
             .map_err(|_| "Couldn't make the GIF.".to_string())??;
     }
+    crate::screenshot::mark_capture(&clip.file);
     Ok(clip.file.clone())
 }
 
@@ -472,6 +457,28 @@ mod tests {
             bottom: 5,
         };
         assert_eq!(crop_on_monitor(tiny, MONITOR), None);
+    }
+
+    #[test]
+    fn border_retry_gets_a_fresh_gif_and_no_empty_file() {
+        let flags = super::Flags {
+            crop: (0, 0, 2, 2),
+            dir: std::env::temp_dir(),
+            gif: Some((2, 2)),
+        };
+        let first = flags.output_path().unwrap();
+        let (sender, frames) = super::sync_channel(1);
+        drop(sender);
+        assert!(super::write_gif(&first, (2, 2), &frames).is_err());
+        assert!(!first.exists());
+        let retry = flags.clone().output_path().unwrap();
+        assert_ne!(first, retry);
+        let (sender, frames) = super::sync_channel(1);
+        sender.send((vec![255; 16], 0)).unwrap();
+        drop(sender);
+        super::write_gif(&retry, (2, 2), &frames).unwrap();
+        assert!(std::fs::read(&retry).unwrap().starts_with(b"GIF"));
+        std::fs::remove_file(retry).unwrap();
     }
 
     #[test]

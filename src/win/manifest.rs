@@ -59,16 +59,30 @@ pub fn part_path(dir: &Path, file: &ModelFile) -> PathBuf {
     dir.join(format!("{}.part", file.name))
 }
 
-/// Every file is in place at its expected size and was verified for this commit.
+pub fn verified(path: &Path, file: &ModelFile) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() == file.size)
+        && std::fs::File::open(path)
+            .and_then(sha256_hex)
+            .is_ok_and(|hash| hash == file.sha256)
+}
+
+// Just a cheap hint for startup; the worker verifies all bytes before loading.
 pub fn is_ready(dir: &Path) -> bool {
     std::fs::read_to_string(dir.join(MARKER)).is_ok_and(|marker| marker.trim() == COMMIT)
         && FILES.iter().all(|file| {
-            std::fs::metadata(dir.join(file.name)).is_ok_and(|meta| meta.len() == file.size)
+            std::fs::symlink_metadata(dir.join(file.name))
+                .is_ok_and(|meta| meta.is_file() && meta.len() == file.size)
         })
 }
 
 pub fn mark_ready(dir: &Path) -> std::io::Result<()> {
-    std::fs::write(dir.join(MARKER), COMMIT)
+    use std::io::Write;
+    let nonce = getrandom::u64().map_err(|err| std::io::Error::other(err.to_string()))?;
+    let staging = dir.join(format!("verified-{nonce}.tmp"));
+    let mut file = std::fs::File::create_new(&staging)?;
+    file.write_all(COMMIT.as_bytes())?;
+    drop(file);
+    std::fs::rename(staging, dir.join(MARKER))
 }
 
 /// What to do with a partial download already on disk.
@@ -87,6 +101,18 @@ pub fn resume(have: u64, size: u64) -> Resume {
         std::cmp::Ordering::Less => Resume::From(have),
         std::cmp::Ordering::Equal => Resume::Complete,
         std::cmp::Ordering::Greater => Resume::Restart,
+    }
+}
+
+pub fn response_offset(status: u16, range: Option<&str>, start: u64, size: u64) -> Option<u64> {
+    match status {
+        200 => Some(0),
+        206 if start < size
+            && range == Some(format!("bytes {start}-{}/{size}", size - 1).as_str()) =>
+        {
+            Some(start)
+        }
+        _ => None,
     }
 }
 
@@ -138,7 +164,33 @@ mod tests {
     }
 
     #[test]
+    fn equal_size_is_not_a_verified_cache_hit() {
+        let file = super::ModelFile {
+            name: "tiny",
+            size: 3,
+            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        };
+        let path = std::env::temp_dir().join(format!("model-test-{}", getrandom::u64().unwrap()));
+        std::fs::write(&path, b"abc").unwrap();
+        assert!(super::verified(&path, &file));
+        std::fs::write(&path, b"abd").unwrap();
+        assert!(!super::verified(&path, &file));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn partial_files_resume_or_restart() {
+        assert_eq!(super::response_offset(200, None, 4, 10), Some(0));
+        assert_eq!(
+            super::response_offset(206, Some("bytes 4-9/10"), 4, 10),
+            Some(4)
+        );
+        assert_eq!(
+            super::response_offset(206, Some("bytes 2-9/10"), 4, 10),
+            None
+        );
+        assert_eq!(super::response_offset(206, None, 4, 10), None);
+        assert_eq!(super::response_offset(416, None, 4, 10), None);
         assert_eq!(resume(0, 10), Resume::From(0));
         assert_eq!(resume(4, 10), Resume::From(4));
         assert_eq!(resume(10, 10), Resume::Complete);

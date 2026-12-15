@@ -1,6 +1,6 @@
 //! Downloads the pinned speech model once, resuming partial files, and checks every byte.
 
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::time::Duration;
@@ -8,7 +8,7 @@ use std::time::Duration;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 use super::manifest::{
-    FILES, ModelFile, Resume, mark_ready, part_path, resume, sha256_hex, total_bytes, url,
+    FILES, ModelFile, Resume, mark_ready, part_path, resume, total_bytes, url, verified,
 };
 
 fn agent() -> ureq::Agent {
@@ -30,12 +30,15 @@ fn agent() -> ureq::Agent {
 pub fn download(dir: &Path, progress: &dyn Fn(u64, u64)) -> Result<(), String> {
     std::fs::create_dir_all(dir)
         .map_err(|err| format!("Couldn't create {}: {err}", dir.display()))?;
+    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return Err("Can't use this speech model folder.".into());
+    }
     let agent = agent();
     let total = total_bytes();
     let mut finished = 0;
     for file in &FILES {
         let target = dir.join(file.name);
-        if std::fs::metadata(&target).is_ok_and(|meta| meta.len() == file.size) {
+        if verified(&target, file) {
             finished += file.size;
             progress(finished, total);
             continue;
@@ -53,7 +56,11 @@ fn fetch(
     progress: &dyn Fn(u64),
 ) -> Result<(), String> {
     let part = part_path(dir, file);
-    let have = std::fs::metadata(&part).map_or(0, |meta| meta.len());
+    let have = match std::fs::symlink_metadata(&part) {
+        Ok(meta) if meta.is_file() => meta.len(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        _ => return Err("Can't use this partial speech model file.".into()),
+    };
     let start = match resume(have, file.size) {
         Resume::From(at) => at,
         Resume::Complete => file.size,
@@ -68,11 +75,13 @@ fn fetch(
             .call()
             .map_err(|err| format!("Couldn't download the speech model: {err}"))?;
         // A server that ignores the range sends the whole file again.
-        let start = if response.status().as_u16() == 206 {
-            start
-        } else {
-            0
-        };
+        let range = response
+            .headers()
+            .get("Content-Range")
+            .and_then(|v| v.to_str().ok());
+        let start =
+            super::manifest::response_offset(response.status().as_u16(), range, start, file.size)
+                .ok_or("Unexpected speech model download range.")?;
         let mut out = OpenOptions::new()
             .create(true)
             .write(true)
@@ -102,10 +111,10 @@ fn fetch(
             .map_err(|err| format!("Couldn't save the speech model: {err}"))?;
     }
     let size = std::fs::metadata(&part).map_or(0, |meta| meta.len());
-    let hash = File::open(&part)
-        .and_then(sha256_hex)
-        .map_err(|err| format!("Couldn't check the speech model: {err}"))?;
-    if size != file.size || hash != file.sha256 {
+    if size < file.size {
+        return Err("Speech model download interrupted.".into());
+    }
+    if !verified(&part, file) {
         let _ = std::fs::remove_file(&part);
         return Err("Model download damaged. Hold Ctrl+Win to retry.".to_string());
     }

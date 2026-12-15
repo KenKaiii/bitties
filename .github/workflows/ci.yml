@@ -15,8 +15,12 @@ concurrency:
 
 jobs:
   ci:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     env:
       HUTCH_NO_UPDATE_CHECK: "1"
     steps:
@@ -50,6 +54,14 @@ jobs:
 
       - name: Test
         run: cargo test --locked
+
+      - name: Test Mac conversion and capture retention
+        if: runner.os == 'macOS'
+        run: |
+          swiftc src/dictation/conversionOutput.swift scripts/conversion-test.swift -o "$RUNNER_TEMP/conversion-test"
+          "$RUNNER_TEMP/conversion-test"
+          swiftc src/dictation/mediaRetention.swift scripts/retention-test.swift -o "$RUNNER_TEMP/retention-test"
+          "$RUNNER_TEMP/retention-test"
 
   windows:
     runs-on: windows-latest

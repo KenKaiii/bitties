@@ -1463,5 +1463,6 @@ Thread.detachNewThread {
 
 // An accessory app can show the overlay without a Dock icon or ever taking focus.
 let app = NSApplication.shared
+_ = Permissions.screenAtLaunch
 app.setActivationPolicy(.accessory)
 app.run()

@@ -27,28 +27,30 @@ enum Convert {
             emit("convert-error", ["message": "\(destination.lastPathComponent) already exists."])
             return
         }
+        guard let stage = ConversionOutput(destination) else {
+            emit("convert-error", ["message": "Couldn't create a copy in that folder."])
+            return
+        }
         busy = true
         if id == "smaller" || imageTypes[id] != nil {
             DispatchQueue.global(qos: .userInitiated).async {
-                let error = image(id, from: source, to: destination)
-                DispatchQueue.main.async { finish(destination, error: error) }
+                let error = image(id, from: source, to: stage.file)
+                DispatchQueue.main.async { finish(stage, error: error) }
             }
         } else if let (preset, fileType) = media(id) {
-            export(source, to: destination, preset: preset, fileType: fileType)
+            export(source, to: stage, preset: preset, fileType: fileType)
         } else {
-            finish(destination, error: "Bitties can't make that format.")
+            finish(stage, error: "Bitties can't make that format.")
         }
     }
 
-    private static func finish(_ destination: URL, error: String?) {
+    private static func finish(_ stage: ConversionOutput, error: String?) {
         busy = false
-        guard let error else {
-            emit("convert-done", ["text": destination.path])
-            return
+        if let message = stage.finish(error: error) {
+            emit("convert-error", ["message": message])
+        } else {
+            emit("convert-done", ["text": stage.destination.path])
         }
-        // A half-written copy is Bitties' own; the path was free when the conversion started.
-        try? FileManager.default.removeItem(at: destination)
-        emit("convert-error", ["message": error])
     }
 
     // An error message, or nil when the copy was written.
@@ -109,9 +111,9 @@ enum Convert {
         }
     }
 
-    private static func export(_ source: URL, to destination: URL, preset: String, fileType: AVFileType) {
+    private static func export(_ source: URL, to stage: ConversionOutput, preset: String, fileType: AVFileType) {
         guard let session = AVAssetExportSession(asset: AVURLAsset(url: source), presetName: preset) else {
-            finish(destination, error: "Couldn't convert that file.")
+            finish(stage, error: "Couldn't convert that file.")
             return
         }
         session.shouldOptimizeForNetworkUse = fileType == .mp4
@@ -125,13 +127,13 @@ enum Convert {
             }
             var failure: String?
             do {
-                try await session.export(to: destination, as: fileType)
+                try await session.export(to: stage.file, as: fileType)
             } catch {
                 failure = "Couldn't convert it: \(error.localizedDescription)"
             }
             progress.cancel()
             let error = failure
-            await MainActor.run { finish(destination, error: error) }
+            await MainActor.run { finish(stage, error: error) }
         }
     }
 }

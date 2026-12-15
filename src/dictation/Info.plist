@@ -7,8 +7,8 @@
 	<key>CFBundleName</key>
 	<string>Bitties Dictation</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Bitties listens to your voice while you hold fn to dictate.</string>
+	<string>Bitties uses the microphone for dictation while you hold fn or after you double-tap fn for hands-free mode.</string>
 	<key>NSAudioCaptureUsageDescription</key>
-	<string>Bitties turns each app's sound up or down in Bitties' Sound tab.</string>
+	<string>Bitties captures app audio to adjust volume in Sound levels.</string>
 </dict>
 </plist>

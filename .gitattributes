@@ -1,0 +1,2 @@
+# Every text file is LF on every OS, so Windows checkouts pass the formatter.
+* text=auto eol=lf
