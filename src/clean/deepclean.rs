@@ -1600,10 +1600,17 @@ pub fn clean(item: &Item, home: &Path, procs: &Procs) -> Result<Cleaned, CleanEr
     }
     let mut live = Vec::new();
     for (i, p) in item.paths.iter().enumerate() {
-        if std::fs::symlink_metadata(p).is_err() {
-            continue; // already gone
+        if let Err(err) = std::fs::symlink_metadata(p) {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                continue;
+            }
+            return Err(CleanError::Blocked(format!("Couldn't check item: {err}")));
         }
         safe_target(home, p).map_err(CleanError::Blocked)?;
+        let expected = item.ids.get(i).copied().flatten();
+        if expected.is_none() || identity(p) != expected {
+            return Err(CleanError::Blocked(CHANGED.into()));
+        }
         if let Some(Some(m)) = item.markers.get(i)
             && !real_file(m)
         {
@@ -1614,11 +1621,7 @@ pub fn clean(item: &Item, home: &Path, procs: &Procs) -> Result<Cleaned, CleanEr
                 "{who} is using it. Quit it first"
             )));
         }
-        live.push((
-            p,
-            item.sizes.get(i).copied().unwrap_or(0),
-            item.ids.get(i).copied().flatten(),
-        ));
+        live.push((p, item.sizes.get(i).copied().unwrap_or(0), expected));
     }
     if live.is_empty() {
         return Ok(Cleaned {
@@ -2921,6 +2924,31 @@ mod tests {
         ));
         assert!(p.join("node_modules").exists(), "nothing touched");
         let _ = fs::remove_dir_all(h);
+    }
+
+    #[test]
+    fn a_changed_second_target_blocks_the_entire_group_before_deleting() {
+        let h = home("group-identity");
+        let first = h.join("group/first");
+        let next = h.join("group/second");
+        file(&first, 1);
+        file(&next, 1);
+        let item = Item::new(
+            "cache:fixture".into(),
+            Group::Rebuilds,
+            "fixture".into(),
+            Removal::Delete,
+        )
+        .path(first.clone(), None)
+        .path(next.clone(), None);
+        fs::rename(&next, h.join("group/other")).unwrap();
+        file(&next, 1);
+        assert_eq!(
+            clean(&item, &h, &Procs::fake(&[])),
+            Err(CleanError::Blocked(CHANGED.into()))
+        );
+        assert!(first.exists() && next.exists());
+        fs::remove_dir_all(h).unwrap();
     }
 
     #[test]

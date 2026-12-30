@@ -307,7 +307,7 @@ mod tests {
         };
         let big = upscale(&image, 2);
         assert_eq!((big.width, big.height), (4, 2));
-        assert_eq!(&big.rgba[..8], &[1, 2, 3, 255, 1, 2, 3, 255]);
-        assert_eq!(&big.rgba[24..], &[9, 9, 9, 255]);
+        let row = [1, 2, 3, 255, 1, 2, 3, 255, 9, 9, 9, 255, 9, 9, 9, 255];
+        assert_eq!(big.rgba, row.repeat(2));
     }
 }

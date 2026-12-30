@@ -46,8 +46,7 @@ final class CopyWatcher {
         lastSeen = count
         guard count != ownChangeCount, !transientChangeCounts.contains(count) else { return }
         // Password managers and Keys mark their copies; those are never read.
-        let types = pasteboard.types ?? []
-        guard !types.contains(where: { skippedTypes.contains($0.rawValue) }),
+        guard allowsClipboardRead(pasteboard),
               let items = pasteboard.pasteboardItems, items.count == 1 else { return }
         if images, let image = Self.loneImage(items[0]) {
             emit("image-copied", ["text": "\(count) \(image.width) \(image.height) \(image.alpha ? 1 : 0)"])
@@ -93,6 +92,11 @@ enum PlainPaste {
     // Pastes the clipboard's plain text, then puts every original format back.
     static func paste() {
         let pasteboard = NSPasteboard.general
+        let original = pasteboard.changeCount
+        guard allowsClipboardRead(pasteboard) else {
+            emit("plain-error", ["message": "Protected copy. Use regular paste instead."])
+            return
+        }
         guard let text = pasteboard.string(forType: .string) else {
             Sfx.shared.play(.soft)
             emit("plain-error", ["message": "There's no text on the clipboard to paste."])
@@ -105,12 +109,19 @@ enum PlainPaste {
         let saved = (pasteboard.pasteboardItems ?? []).map { item in
             item.types.compactMap { type in item.data(forType: type).map { (type, $0) } }
         }
-        writePasteboard(transient: true) { $0.setString(text, forType: .string) }
+        guard pasteboard.changeCount == original, !saved.isEmpty else {
+            emit("plain-error", ["message": "Clipboard changed. Try again."])
+            return
+        }
+        var written = false
+        writePasteboard(transient: true) { written = $0.setString(text, forType: .string) }
         let ours = pasteboard.changeCount
         whenModifiersReleased(since: Date()) {
-            guard pasteIntoFrontApp() else { return }
-            emit("plain-pasted")
-            DispatchQueue.main.asyncAfter(deadline: .now() + restoreAfter) {
+            guard pasteboard.changeCount == ours else { return }
+            let pasted = written && pasteIntoFrontApp()
+            if pasted { emit("plain-pasted") }
+            else { emit("plain-error", ["message": "Couldn't paste. Try regular paste instead."]) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + (pasted ? restoreAfter : 0)) {
                 // Something new was copied meanwhile: that wins.
                 guard pasteboard.changeCount == ours else { return }
                 let items = saved.map { pairs in

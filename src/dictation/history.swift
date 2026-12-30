@@ -82,10 +82,7 @@ final class ClipboardHistory {
         lastSeen = count
         // Bitties' own short-lived swaps (paste as plain text) aren't copies.
         guard transientChangeCounts.remove(count) == nil else { return }
-        let types = pasteboard.types ?? []
-        // Password managers and Keys mark their copies; those are never read.
-        guard !types.contains(where: { skippedTypes.contains($0.rawValue) }),
-              !types.contains(.fileURL) else { return }
+        guard allowsClipboardRead(pasteboard), pasteboard.types?.contains(.fileURL) == false else { return }
         var text = pasteboard.string(forType: .string)
         if let current = text, current.utf8.count > Self.maxText || current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             text = nil
@@ -98,6 +95,7 @@ final class ClipboardHistory {
             }
         }
         guard text != nil || image != nil else { return }
+        guard pasteboard.changeCount == count else { return }
         add(HistoryItem(text: text, image: image?.0, imageType: image?.1, changeCount: count))
     }
 
@@ -178,8 +176,14 @@ final class HistoryPanel: NSObject, NSSearchFieldDelegate, NSTableViewDataSource
         self.history = history
         super.init()
         history.onChange = { [weak self] in
-            guard let self, self.panel.isVisible else { return }
-            self.reload()
+            guard let self else { return }
+            if !self.history.enabled {
+                self.search.stringValue = ""
+                self.shown.removeAll()
+                self.table.reloadData()
+            } else if self.panel.isVisible {
+                self.reload()
+            }
         }
     }
 
