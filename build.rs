@@ -16,6 +16,15 @@ fn main() {
 fn build_dictation_helper() {
     // The whole folder, so new or removed Swift files also rebuild the helper.
     println!("cargo:rerun-if-changed=src/dictation");
+    for key in [
+        "BITTIES_RELEASE_MODE",
+        "ELECTROBUN_DEVELOPER_ID",
+        "MAC_TEAM_ID",
+    ] {
+        println!("cargo:rerun-if-env-changed={key}");
+    }
+    println!("cargo:rerun-if-changed=scripts/release-macos.sh");
+    println!("cargo:rerun-if-changed=scripts/helper-entitlements.plist");
     let mut sources: Vec<PathBuf> = std::fs::read_dir("src/dictation")
         .expect("src/dictation")
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
@@ -55,4 +64,13 @@ fn build_dictation_helper() {
         status.success(),
         "swiftc failed to build the dictation helper"
     );
+    if std::env::var("BITTIES_RELEASE_MODE").as_deref() == Ok("mac-sign") {
+        assert_eq!(std::env::var("PROFILE").as_deref(), Ok("release"));
+        let status = Command::new("/bin/bash")
+            .args(["scripts/release-macos.sh", "sign-helper"])
+            .arg(out)
+            .status()
+            .expect("could not run helper signing");
+        assert!(status.success(), "helper signing or verification failed");
+    }
 }

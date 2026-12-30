@@ -1,0 +1,33 @@
+name: Native release toolchain
+description: Fresh native build using the CI pins, without a dependency cache
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.14.11"
+    - if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        test "$(uname -m)" = arm64
+        installer="$RUNNER_TEMP/hutch-install.sh"
+        curl --proto '=https' --tlsv1.2 -fsSL https://hutch.blackboard.sh/hutch/install.sh -o "$installer"
+        echo "ac0ad498dfb09d2bc80fc9a6a0254c183cd0f125c83dce32defff65a1cf793e7  $installer" | shasum -a 256 -c -
+        sh "$installer" --version 0.30.0 --no-modify-path
+        echo "$HOME/.hutch/bin" >> "$GITHUB_PATH"
+    - if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        if ($env:RUNNER_ARCH -ne 'X64') { throw 'Windows x64 required' }
+        $installer = Join-Path $env:RUNNER_TEMP 'hutch-install.ps1'
+        Invoke-WebRequest -Uri https://hutch.blackboard.sh/hutch/install.ps1 -OutFile $installer
+        if ((Get-FileHash $installer).Hash -ne '185cc615d3d1b6e7156c104beb902cce3f4b9f35cb3d14df047586aa432883e7') { throw 'Unreviewed installer' }
+        & $installer -Version 0.30.0 -NoModifyPath
+        Add-Content $env:GITHUB_PATH (Join-Path $HOME '.hutch\bin')
+    - shell: bash
+      run: |
+        test "$(hutch --version | tr -d '\r')" = 0.30.0
+        hutch run install
+        hutch electrobun sync
+        rustup toolchain install
+        python scripts/release.py toolchain
