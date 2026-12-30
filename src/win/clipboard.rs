@@ -92,17 +92,18 @@ fn put(format: u32, bytes: &[u8]) -> Result<(), String> {
 
 /// Replaces the clipboard with these formats in one go.
 pub fn write(items: &[(u32, Vec<u8>)]) -> Result<(), String> {
-    {
-        let _open = Open::new()?;
-        // SAFETY: the clipboard is open (and owned by the helper window) for this call.
-        unsafe { EmptyClipboard() }
-            .map_err(|err| format!("Couldn't copy to the clipboard: {err}"))?;
-        for (format, bytes) in items {
-            put(*format, bytes)?;
-        }
+    write_open(&Open::new()?, items).map(|_| ())
+}
+
+fn write_open(_open: &Open, items: &[(u32, Vec<u8>)]) -> Result<u32, String> {
+    // SAFETY: the clipboard is open (and owned by the helper window) for this call.
+    unsafe { EmptyClipboard() }.map_err(|err| format!("Couldn't copy to the clipboard: {err}"))?;
+    for (format, bytes) in items {
+        put(*format, bytes)?;
     }
-    OWN_SEQUENCE.store(sequence(), Ordering::Release);
-    Ok(())
+    let count = sequence();
+    OWN_SEQUENCE.store(count, Ordering::Release);
+    Ok(count)
 }
 
 fn utf16_bytes(text: &str) -> Vec<u8> {
@@ -116,13 +117,13 @@ pub fn set_text(text: &str) -> Result<(), String> {
     write(&[(CF_UNICODETEXT.0.into(), utf16_bytes(text))])
 }
 
-fn write_transient(items: &[(u32, Vec<u8>)]) -> Result<(), String> {
-    write(items)?;
+fn write_transient(open: &Open, items: &[(u32, Vec<u8>)]) -> Result<u32, String> {
+    let count = write_open(open, items)?;
     let mut transient = TRANSIENT.lock().unwrap_or_else(PoisonError::into_inner);
-    transient.push(sequence());
+    transient.push(count);
     let extra = transient.len().saturating_sub(16);
     transient.drain(..extra);
-    Ok(())
+    Ok(count)
 }
 
 fn take_transient(count: u32) -> bool {
@@ -273,8 +274,11 @@ fn text_from(bytes: &[u8]) -> String {
     String::from_utf16_lossy(&units)
 }
 
-pub fn text() -> Option<String> {
-    let _open = Open::new().ok()?;
+fn text() -> Option<String> {
+    let open = Open::new().ok()?;
+    if concealed(&open) {
+        return None;
+    }
     read(CF_UNICODETEXT.0.into()).map(|bytes| text_from(&bytes))
 }
 
@@ -284,7 +288,10 @@ pub fn text_and_picture() -> Option<(Option<String>, Option<Vec<u8>>)> {
     if unsafe { IsClipboardFormatAvailable(CF_HDROP.0.into()) }.is_ok() {
         return None;
     }
-    let _open = Open::new().ok()?;
+    let open = Open::new().ok()?;
+    if concealed(&open) {
+        return None;
+    }
     let text = read(CF_UNICODETEXT.0.into()).map(|bytes| text_from(&bytes));
     Some((text, read(CF_DIB.0.into())))
 }
@@ -305,10 +312,7 @@ fn restorable(format: u32) -> bool {
     !matches!(format, 2 | 3 | 9 | 14 | 0x80 | 0x82 | 0x83 | 0x8E)
 }
 
-fn snapshot() -> Vec<(u32, Vec<u8>)> {
-    let Ok(_open) = Open::new() else {
-        return Vec::new();
-    };
+fn snapshot(_open: &Open) -> Vec<(u32, Vec<u8>)> {
     let mut saved = Vec::new();
     let mut format = 0;
     loop {
@@ -327,17 +331,15 @@ fn snapshot() -> Vec<(u32, Vec<u8>)> {
 }
 
 /// Copies password managers and Bitties' Keys mark as private; those are never read.
-fn concealed() -> bool {
-    let has = |name: &str| {
-        // SAFETY: a format query with no pointers.
-        unsafe { IsClipboardFormatAvailable(format(name)) }.is_ok()
-    };
-    if has("ExcludeClipboardContentFromMonitorProcessing") || has("Clipboard Viewer Ignore") {
-        return true;
-    }
-    let Ok(_open) = Open::new() else { return true };
-    read(format("CanIncludeInClipboardHistory"))
-        .is_some_and(|value| value.get(..4) == Some(&[0, 0, 0, 0]))
+fn concealed(_open: &Open) -> bool {
+    super::clipboard_privacy::protected(
+        |name| {
+            let id = format(name);
+            // SAFETY: a format query with no pointers.
+            id == 0 || unsafe { IsClipboardFormatAvailable(id) }.is_ok()
+        },
+        |name| read(format(name)),
+    )
 }
 
 /// Only an http(s) link on its own, as the Mac's link watcher accepts.
@@ -389,7 +391,7 @@ fn listen() {
 /// a single link to Rust's link cleaner.
 pub fn on_update() {
     let count = sequence();
-    if take_transient(count) || concealed() {
+    if take_transient(count) || !Open::new().is_ok_and(|open| !concealed(&open)) {
         return;
     }
     if HISTORY.load(Ordering::Acquire) {
@@ -484,46 +486,70 @@ pub fn replace_link(count: u32, link: &str) {
 
 /// Sends Ctrl+V once Shift, Alt and Win are let go (they'd turn it into another shortcut).
 pub fn paste_when_released(done: impl FnOnce(bool) + 'static) {
-    wait_then_paste(Instant::now(), Box::new(done));
+    wait_then_paste(Instant::now(), sequence(), Box::new(done));
 }
 
-fn wait_then_paste(start: Instant, done: Box<dyn FnOnce(bool)>) {
+fn wait_then_paste(start: Instant, expected: u32, done: Box<dyn FnOnce(bool)>) {
     if keyboard::modifiers_held() && start.elapsed().as_millis() < RELEASE_TIMEOUT_MS {
-        after(20, move || wait_then_paste(start, done));
+        after(20, move || wait_then_paste(start, expected, done));
         return;
     }
-    done(keyboard::send_keys(Some(VK_CONTROL), VK_V));
+    done(sequence() == expected && keyboard::send_keys(Some(VK_CONTROL), VK_V));
 }
 
-/// Pastes the clipboard's plain text, then puts every original format back.
-pub fn paste_plain() {
-    let Some(text) = text() else {
-        audio::play(Sound::Soft);
-        emit_text("plain-error", "There's no text on the clipboard to paste.");
-        return;
-    };
-    let saved = snapshot();
-    if let Err(err) = write_transient(&[(CF_UNICODETEXT.0.into(), utf16_bytes(&text))]) {
-        emit_text("plain-error", &err);
-        return;
+type Snapshot = Vec<(u32, Vec<u8>)>;
+
+fn swap_plain() -> Result<(u32, Snapshot), String> {
+    // Check markers and replace text under the same clipboard lock.
+    let open = Open::new()?;
+    if concealed(&open) {
+        return Err("Protected copy. Use regular paste instead.".into());
     }
-    let ours = OWN_SEQUENCE.load(Ordering::Acquire);
-    paste_when_released(move |pasted| {
-        if !pasted {
-            emit_text(
-                "plain-error",
-                "Admin apps block pasting. It's still copied.",
-            );
+    let saved = snapshot(&open);
+    let plain = saved
+        .iter()
+        .find(|(id, _)| *id == u32::from(CF_UNICODETEXT.0))
+        .ok_or("There's no text on the clipboard to paste.")?;
+    let count = write_transient(&open, std::slice::from_ref(plain)).inspect_err(|_| {
+        let _ = write_transient(&open, &saved);
+    })?;
+    Ok((count, saved))
+}
+
+fn restore_plain(ours: u32, saved: &[(u32, Vec<u8>)]) {
+    let restored = Open::new().and_then(|open| {
+        if sequence() == ours {
+            write_transient(&open, saved)?;
+        }
+        Ok(())
+    });
+    if restored.is_err() {
+        emit_text("plain-error", "Couldn't restore clipboard formatting.");
+    }
+}
+
+pub fn paste_plain() {
+    let (ours, saved) = match swap_plain() {
+        Ok(swap) => swap,
+        Err(err) => {
+            audio::play(Sound::Soft);
+            emit_text("plain-error", &err);
             return;
         }
-        emit("plain-pasted");
-        after(RESTORE_AFTER_MS, move || {
-            // Something new was copied meanwhile: that wins.
-            if sequence() == ours && !saved.is_empty() {
-                let _ = write_transient(&saved);
+    };
+    wait_then_paste(
+        Instant::now(),
+        ours,
+        Box::new(move |pasted| {
+            if pasted {
+                emit("plain-pasted");
+                after(RESTORE_AFTER_MS, move || restore_plain(ours, &saved));
+            } else {
+                restore_plain(ours, &saved);
+                emit_text("plain-error", "Couldn't paste. Try regular paste instead.");
             }
-        });
-    });
+        }),
+    );
 }
 
 #[cfg(test)]

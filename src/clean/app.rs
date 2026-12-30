@@ -74,12 +74,12 @@ enum Target {
     Procs {
         key: String,
         target: ProcTarget,
+        runtime: Option<services::Docker>,
     },
     Container {
         key: String,
-        id: String,
-        name: String,
-        memory: u64,
+        docker: services::Docker,
+        container: Box<services::Container>,
     },
     Model {
         key: String,
@@ -88,6 +88,7 @@ enum Target {
     },
     DockerDisk {
         key: String,
+        docker: services::Docker,
         which: DiskWhich,
     },
     Deep {
@@ -97,9 +98,9 @@ enum Target {
 
 #[derive(Debug, Clone)]
 enum DiskWhich {
-    BuildCache,
-    DanglingImages,
-    OldImages(Vec<String>),
+    BuildCache(Vec<String>),
+    DanglingImages(Vec<String>),
+    OldImages(Vec<services::OldImage>),
 }
 
 impl Target {
@@ -143,8 +144,7 @@ pub struct CleanState {
     /// Home, resolved, so every path Deep clean checks compares exactly.
     home: Option<PathBuf>,
     pub started: Instant,
-    containers: Mutex<Option<usize>>,
-    containers_all_idle: Mutex<Option<bool>>,
+    idle_desktop: Mutex<Option<services::Docker>>,
     pub trends: Mutex<Trends>,
     docker_activity: Mutex<Activity>,
     docker_activity_path: PathBuf,
@@ -183,8 +183,7 @@ impl CleanState {
             settings_path,
             home: home.and_then(deepclean::canonical),
             started: Instant::now(),
-            containers: Mutex::new(None),
-            containers_all_idle: Mutex::new(None),
+            idle_desktop: Mutex::new(None),
             trends: Mutex::new(Trends::default()),
             docker_activity: Mutex::new(Activity::load(&docker_activity_path)),
             docker_activity_path,
@@ -292,6 +291,7 @@ fn outcome_entry(outcome: &Outcome) -> (crate::clean::log::Level, &'static str) 
     use crate::clean::log::Level as L;
     match outcome {
         Outcome::Closed { .. } => (L::Info, "Closed"),
+        Outcome::Partial { .. } => (L::Warn, "Partly cleaned"),
         Outcome::StillRunning { .. } => (L::Warn, "Still running after asking"),
         Outcome::NeedsForce { .. } => (L::Warn, "Needs force close"),
         Outcome::Refused { .. } => (L::Warn, "Refused to close"),
@@ -358,10 +358,11 @@ pub struct ScanResult {
 pub struct ServicesResult {
     suggestions: Vec<Suggestion>,
     docker: &'static str,
+    docker_context: Option<String>,
     ollama: &'static str,
 }
 
-fn scan_context(state: &CleanState) -> Context {
+fn scan_context(state: &CleanState, desktop_idle: bool) -> Context {
     let (frontmost, recent) = {
         let f = lock(&state.front);
         (f.last_front, f.recent_secs())
@@ -372,8 +373,8 @@ fn scan_context(state: &CleanState) -> Context {
         recent_pids: recent,
         ignored: lock(&state.settings).ignored.iter().cloned().collect(),
         watched_secs: state.started.elapsed().as_secs(),
-        running_containers: *lock(&state.containers),
-        containers_all_idle: *lock(&state.containers_all_idle),
+        running_containers: desktop_idle.then_some(0),
+        containers_all_idle: None,
     }
 }
 
@@ -391,7 +392,8 @@ fn do_scan(state: &CleanState) -> ScanResult {
             p.growth = t.growth_of(p.pid, p.start_time).map(|g| (g.bytes, g.secs));
         }
     }
-    let ctx = scan_context(state);
+    let desktop = lock(&state.idle_desktop).clone();
+    let ctx = scan_context(state, desktop.is_some());
     let assessed = assess::assess(&procs, &ctx);
     let start_of: HashMap<u32, u64> = procs.iter().map(|p| (p.pid, p.start_time)).collect();
     let seq = state.seq.fetch_add(1, Ordering::Relaxed);
@@ -402,6 +404,16 @@ fn do_scan(state: &CleanState) -> ScanResult {
     let mut protected = Vec::new();
     for a in assessed {
         let g = a.group;
+        if g.kind == Kind::ContainerRuntime
+            && matches!(a.verdict, Verdict::Suggest { .. })
+            && (desktop.is_none()
+                || !matches!(
+                    g.title.to_ascii_lowercase().as_str(),
+                    "docker" | "docker desktop"
+                ))
+        {
+            continue;
+        }
         match a.verdict {
             Verdict::Suggest {
                 reason,
@@ -468,6 +480,7 @@ fn do_scan(state: &CleanState) -> ScanResult {
             id,
             Target::Procs {
                 key: g.key.clone(),
+                runtime: desktop.clone().filter(|_| g.kind == Kind::ContainerRuntime),
                 target: ProcTarget {
                     members,
                     app_pid: g.app_pid,
@@ -478,7 +491,8 @@ fn do_scan(state: &CleanState) -> ScanResult {
     protected_groups.sort_by_key(|(g, _)| std::cmp::Reverse(g.memory));
     protected_groups.truncate(12);
     for (i, (g, p)) in protected_groups.into_iter().enumerate() {
-        let id = p.user_closable().then(|| format!("x{seq}-{i}"));
+        let id =
+            (g.kind != Kind::ContainerRuntime && p.user_closable()).then(|| format!("x{seq}-{i}"));
         if let Some(id) = &id {
             let members: Vec<(u32, u64)> = g
                 .members
@@ -489,6 +503,7 @@ fn do_scan(state: &CleanState) -> ScanResult {
                 id.clone(),
                 Target::Procs {
                     key: g.key.clone(),
+                    runtime: None,
                     target: ProcTarget {
                         members,
                         app_pid: g.app_pid,
@@ -584,7 +599,6 @@ fn sweepable(s: &Suggestion) -> bool {
         Kind::DevServer | Kind::AgentSession | Kind::McpServer | Kind::Watcher => {
             s.recommended || s.reason == "Terminal closed" || s.reason == "Session ended"
         }
-        Kind::DockerContainer => s.recommended,
         Kind::OllamaModel => true,
         _ => false,
     }
@@ -620,175 +634,172 @@ fn e2e_only_pid() -> Option<u32> {
     }
 }
 
-/// Records a look at Docker's containers: when each was last active, how
-/// many run, and whether they're all idle. Returns per-container idle times.
-fn observe_docker(state: &CleanState, containers: Option<&[services::Container]>) {
-    let now = now_secs();
-    match containers {
-        Some(cs) => {
-            let mut act = lock(&state.docker_activity);
-            act.observe(cs, now);
-            let _ = act.save(&state.docker_activity_path);
-            let all_idle = !cs.is_empty()
-                && cs
-                    .iter()
-                    .all(|c| act.idle(&c.id, now).is_some_and(|i| i.secs >= DAY));
-            *lock(&state.containers) = Some(cs.len());
-            *lock(&state.containers_all_idle) = Some(all_idle);
-        }
-        None => {
-            *lock(&state.containers) = None;
-            *lock(&state.containers_all_idle) = None;
-        }
+fn observe_docker(
+    state: &CleanState,
+    docker: Option<&services::Docker>,
+    containers: Option<&[services::Container]>,
+) {
+    // Never infer that the desktop app can quit from a different runtime or missing stats.
+    *lock(&state.idle_desktop) = docker
+        .filter(|engine| engine.desktop && containers.is_some_and(<[_]>::is_empty))
+        .cloned();
+    if let Some(cs) = containers {
+        let mut act = lock(&state.docker_activity);
+        act.observe(cs, now_secs());
+        let _ = act.save(&state.docker_activity_path);
     }
 }
 
 const DAY: u64 = 24 * 60 * 60;
 
 fn do_scan_services(state: &CleanState) -> ServicesResult {
-    let docker = std::thread::spawn(services::docker_containers);
-    let disk = std::thread::spawn(services::docker_disk);
     let ollama = std::thread::spawn(services::ollama_models);
-    let mut containers = docker.join().ok().flatten();
-    let mut disk = disk.join().ok().flatten();
-    let mut models = ollama.join().ok().flatten();
-    if e2e_only_pid().is_some() {
-        containers = None;
-        disk = None;
-        models = None;
-    }
+    let engine = services::Docker::current().filter(|_| e2e_only_pid().is_none());
+    let (containers, disk) = std::thread::scope(|scope| {
+        let disk = scope.spawn(|| engine.as_ref().and_then(services::docker_disk));
+        let containers = engine.as_ref().and_then(services::docker_containers);
+        (containers, disk.join().ok().flatten())
+    });
+    let models = ollama
+        .join()
+        .ok()
+        .flatten()
+        .filter(|_| e2e_only_pid().is_none());
     let ignored: Vec<String> = lock(&state.settings).ignored.clone();
     let seq = state.seq.fetch_add(1, Ordering::Relaxed);
     let mut suggestions = Vec::new();
     let mut targets = HashMap::new();
 
-    observe_docker(state, containers.as_deref());
+    observe_docker(state, engine.as_ref(), containers.as_deref());
     let now = now_secs();
-    for (i, c) in containers.iter().flatten().enumerate() {
-        let key = format!("docker:{}", c.name);
-        let idle = lock(&state.docker_activity).idle(&c.id, now);
-        // Only containers measured quiet for an hour or more; a day pre-ticks it.
-        let Some(idle) = idle.filter(|i| i.secs >= 60 * 60) else {
-            continue;
-        };
-        if c.cpu >= 1.0 || ignored.contains(&key) {
-            continue;
-        }
-        let id = format!("d{seq}-{i}");
-        let detail = match &c.project {
-            Some(p) => format!("{} · {p}", c.image),
-            None => c.image.clone(),
-        };
-        suggestions.push(Suggestion {
-            id: id.clone(),
-            key: key.clone(),
-            kind: Kind::DockerContainer,
-            title: format!("Container: {}", c.name),
-            detail: Some(detail),
-            reason: format!(
-                "No activity {}{}",
-                fmt_duration(idle.secs),
-                if idle.lower_bound { "+" } else { "" }
-            ),
-            note: None,
-            memory: c.memory,
-            cpu: c.cpu,
-            ports: Vec::new(),
-            recommended: idle.secs >= DAY,
-            polite: true,
-            verb: "Stop",
-            disk: 0,
-        });
-        targets.insert(
-            id,
-            Target::Container {
-                key,
-                id: c.id.clone(),
-                name: c.name.clone(),
-                memory: c.memory,
-            },
-        );
-    }
-    // Disk Docker can give back without touching anything you use.
-    if let Some(d) = disk {
-        let cache_reason = match d.build_cache_idle {
-            Some(secs) if secs >= DAY => {
-                format!("Unused {}, rebuilds if needed", fmt_duration(secs))
-            }
-            _ => "Rebuilds when needed".to_string(),
-        };
-        let old_count = d.old_images.len();
-        let old_bytes: u64 = d.old_images.iter().map(|i| i.size).sum();
-        let old_refs: Vec<String> = d.old_images.iter().map(|i| i.reference.clone()).collect();
-        let old_detail = d
-            .old_images
-            .iter()
-            .map(|i| {
-                i.reference
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or(&i.reference)
-                    .to_string()
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        let items = [
-            (
-                DiskWhich::BuildCache,
-                "docker:build-cache",
-                "Docker build cache".to_string(),
-                cache_reason,
-                None,
-                d.build_cache,
-                GB_U,
-            ),
-            (
-                DiskWhich::DanglingImages,
-                "docker:dangling",
-                "Untagged Docker images".to_string(),
-                "Left over from rebuilds".to_string(),
-                None,
-                d.dangling_images,
-                500 * MB,
-            ),
-            (
-                DiskWhich::OldImages(old_refs),
-                "docker:old-images",
-                format!("Old image versions ×{old_count}"),
-                "Newer version kept, none in use".to_string(),
-                Some(old_detail),
-                old_bytes,
-                GB_U,
-            ),
-        ];
-        for (i, (which, key, title, reason, detail, bytes, min)) in items.into_iter().enumerate() {
-            if bytes < min || ignored.iter().any(|k| k == key) {
+    if let Some(docker) = &engine {
+        for (i, c) in containers.iter().flatten().enumerate() {
+            let key = format!("docker:{}", c.name);
+            let idle = lock(&state.docker_activity).idle(&c.id, now);
+            // Stopping a container is always an explicit choice, never a sweep default.
+            let Some(idle) = idle.filter(|i| i.secs >= 60 * 60) else {
+                continue;
+            };
+            if c.auto_remove || c.cpu >= 1.0 || ignored.contains(&key) {
                 continue;
             }
-            let id = format!("k{seq}-{i}");
+            let id = format!("d{seq}-{i}");
+            let detail = match &c.project {
+                Some(p) => format!("{} · {p}", c.image),
+                None => c.image.clone(),
+            };
             suggestions.push(Suggestion {
                 id: id.clone(),
-                key: key.to_string(),
-                kind: Kind::DockerDisk,
-                title,
-                detail,
-                reason,
+                key: key.clone(),
+                kind: Kind::DockerContainer,
+                title: format!("Container: {}", c.name),
+                detail: Some(detail),
+                reason: format!(
+                    "No activity {}{}",
+                    fmt_duration(idle.secs),
+                    if idle.lower_bound { "+" } else { "" }
+                ),
                 note: None,
-                memory: 0,
-                cpu: 0.0,
+                memory: c.memory,
+                cpu: c.cpu,
                 ports: Vec::new(),
                 recommended: false,
                 polite: true,
-                verb: "Clear",
-                disk: bytes,
+                verb: "Stop",
+                disk: 0,
             });
             targets.insert(
                 id,
-                Target::DockerDisk {
-                    key: key.to_string(),
-                    which,
+                Target::Container {
+                    key,
+                    docker: docker.clone(),
+                    container: Box::new(c.clone()),
                 },
             );
+        }
+        // Disk Docker can give back without touching anything you use.
+        if let Some(d) = disk {
+            let cache_reason = match d.build_cache_idle {
+                Some(secs) if secs >= DAY => {
+                    format!("Unused {}, rebuilds if needed", fmt_duration(secs))
+                }
+                _ => "Rebuilds when needed".to_string(),
+            };
+            let old_count = d.old_images.len();
+            let old_bytes: u64 = d.old_images.iter().map(|i| i.size).sum();
+            let old_detail = d
+                .old_images
+                .iter()
+                .map(|i| {
+                    i.reference
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(&i.reference)
+                        .to_string()
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let items = [
+                (
+                    DiskWhich::BuildCache(d.cache_ids),
+                    "docker:build-cache",
+                    "Docker build cache".to_string(),
+                    cache_reason,
+                    None,
+                    d.build_cache,
+                    GB_U,
+                ),
+                (
+                    DiskWhich::DanglingImages(d.dangling_ids),
+                    "docker:dangling",
+                    "Untagged Docker images".to_string(),
+                    "Left over from rebuilds".to_string(),
+                    None,
+                    d.dangling_images,
+                    500 * MB,
+                ),
+                (
+                    DiskWhich::OldImages(d.old_images),
+                    "docker:old-images",
+                    format!("Old image versions ×{old_count}"),
+                    "Newer version kept, none in use".to_string(),
+                    Some(old_detail),
+                    old_bytes,
+                    GB_U,
+                ),
+            ];
+            for (i, (which, key, title, reason, detail, bytes, min)) in
+                items.into_iter().enumerate()
+            {
+                if bytes < min || ignored.iter().any(|k| k == key) {
+                    continue;
+                }
+                let id = format!("k{seq}-{i}");
+                suggestions.push(Suggestion {
+                    id: id.clone(),
+                    key: key.to_string(),
+                    kind: Kind::DockerDisk,
+                    title,
+                    detail,
+                    reason,
+                    note: None,
+                    memory: 0,
+                    cpu: 0.0,
+                    ports: Vec::new(),
+                    recommended: false,
+                    polite: true,
+                    verb: "Clear",
+                    disk: bytes,
+                });
+                targets.insert(
+                    id,
+                    Target::DockerDisk {
+                        key: key.to_string(),
+                        docker: docker.clone(),
+                        which,
+                    },
+                );
+            }
         }
     }
     for (i, m) in models.iter().flatten().enumerate() {
@@ -848,6 +859,7 @@ fn do_scan_services(state: &CleanState) -> ServicesResult {
     log_list_changes(&state.log, &state.logged_services, &suggestions);
     let result = ServicesResult {
         suggestions,
+        docker_context: engine.map(|e| e.context),
         docker: if containers.is_some() {
             "running"
         } else {
@@ -974,6 +986,7 @@ pub struct CleanDone {
     trashed: u64,
     /// How many were cleaned.
     count: usize,
+    incomplete: usize,
     /// Keys that were cleaned (the tab drops them if it's watching).
     keys: Vec<String>,
     finished_at: u64,
@@ -1123,7 +1136,11 @@ fn clean_deep(state: &CleanState, item: &deepclean::Item) -> Outcome {
             message: "Couldn't find your home folder".into(),
         };
     };
-    match deepclean::clean(item, home, &deepclean::Procs::current()) {
+    deep_outcome(deepclean::clean(item, home, &deepclean::Procs::current()))
+}
+
+fn deep_outcome(result: Result<deepclean::Cleaned, deepclean::CleanError>) -> Outcome {
+    match result {
         Ok(done) => {
             let size = fmt_bytes(done.bytes);
             let mut message = if done.trashed {
@@ -1132,7 +1149,14 @@ fn clean_deep(state: &CleanState, item: &deepclean::Item) -> Outcome {
                 format!("Cleared {size}")
             };
             if done.failed > 0 {
-                message.push_str(&format!(", {} couldn't be removed", done.failed));
+                message.push_str(&format!(
+                    ". {} couldn't be removed. Look again before retrying.",
+                    done.failed
+                ));
+                return Outcome::Partial {
+                    message,
+                    disk: done.bytes,
+                };
             }
             Outcome::Closed {
                 message,
@@ -1196,6 +1220,31 @@ fn deep_clean_run(
     Ok(deep_clean(state, false))
 }
 
+impl CleanDone {
+    fn record(
+        &mut self,
+        key: String,
+        removal: deepclean::Removal,
+        outcome: Outcome,
+        outcomes: &mut HashMap<String, Outcome>,
+    ) {
+        if let Outcome::Closed { disk, .. } | Outcome::Partial { disk, .. } = &outcome {
+            if removal == deepclean::Removal::Trash {
+                self.trashed += disk;
+            } else {
+                self.cleared += disk;
+            }
+        }
+        if matches!(outcome, Outcome::Closed { .. }) {
+            self.count += 1;
+            self.keys.push(key);
+        } else {
+            self.incomplete += 1;
+            outcomes.insert(key, outcome);
+        }
+    }
+}
+
 fn run_deep_clean(state: &CleanState, picked: Vec<(String, String)>) {
     let mut done = CleanDone::default();
     for (id, key) in picked {
@@ -1209,20 +1258,7 @@ fn run_deep_clean(state: &CleanState, picked: Vec<(String, String)>) {
         };
         let outcome = close_now(state, &id, false);
         let mut d = lock(&state.deep);
-        match &outcome {
-            Outcome::Closed { disk, .. } => {
-                if removal == deepclean::Removal::Trash {
-                    done.trashed += disk;
-                } else {
-                    done.cleared += disk;
-                }
-                done.count += 1;
-                done.keys.push(key.clone());
-            }
-            other => {
-                d.outcomes.insert(key.clone(), other.clone());
-            }
-        }
+        done.record(key, removal, outcome, &mut d.outcomes);
         if let Some(run) = d.cleaning.as_mut() {
             run.done += 1;
             run.current = None;
@@ -1241,8 +1277,8 @@ fn run_deep_clean(state: &CleanState, picked: Vec<(String, String)>) {
         }
     );
     state.log.info(format!(
-        "Deep clean finished: {} of them, {summary}",
-        done.count
+        "Deep clean finished: {} complete, {} incomplete, {summary}",
+        done.count, done.incomplete
     ));
     {
         let mut d = lock(&state.deep);
@@ -1285,19 +1321,26 @@ fn close_now(state: &CleanState, id: &str, force: bool) -> Outcome {
         if force { " (force)" } else { "" }
     ));
     let outcome = match &target {
-        Target::Procs { target, .. } => {
+        Target::Procs {
+            target, runtime, ..
+        } => {
+            if let Some(docker) = runtime
+                && (docker.verify().is_err()
+                    || !services::docker_containers(docker).is_some_and(|cs| cs.is_empty()))
+            {
+                return Outcome::Refused {
+                    message: "Can't confirm Docker is empty. Scan again.".into(),
+                };
+            }
             let frontmost = lock(&state.front).last_front;
             actions::close(target, force, &Guard::current(frontmost))
         }
         Target::Container {
-            id: cid,
-            name,
-            memory,
-            ..
-        } => match services::docker_stop(cid) {
+            docker, container, ..
+        } => match services::docker_stop(docker, container) {
             Ok(()) => Outcome::Closed {
-                message: format!("Stopped {name}"),
-                freed: *memory,
+                message: format!("Stopped {}", container.name),
+                freed: container.memory,
                 disk: 0,
             },
             Err(e) => Outcome::Failed {
@@ -1315,12 +1358,13 @@ fn close_now(state: &CleanState, id: &str, force: bool) -> Outcome {
             },
         },
         Target::Deep { item } => clean_deep(state, item),
-        Target::DockerDisk { which, .. } => {
+        Target::DockerDisk { docker, which, .. } => {
             let r = match which {
-                DiskWhich::BuildCache => services::docker_prune_build_cache(),
-                DiskWhich::DanglingImages => services::docker_prune_dangling_images(),
-                DiskWhich::OldImages(refs) => {
-                    services::docker_remove_old_images(refs).map(|(_, bytes)| bytes)
+                DiskWhich::BuildCache(ids) => services::docker_prune_build_cache(docker, ids),
+                DiskWhich::DanglingImages(ids) => services::docker_remove_images(docker, ids, None),
+                DiskWhich::OldImages(images) => {
+                    let ids = images.iter().map(|img| img.id.clone()).collect::<Vec<_>>();
+                    services::docker_remove_images(docker, &ids, Some(images))
                 }
             };
             match r {
@@ -1337,6 +1381,13 @@ fn close_now(state: &CleanState, id: &str, force: bool) -> Outcome {
     };
     let (level, what) = outcome_entry(&outcome);
     state.log.write(level, &format!("{what}: {label}"));
+    if let Outcome::Partial { disk, .. } = &outcome
+        && let Target::Deep { .. } = &target
+        && let Some(row) = lock(&state.deep).rows.iter_mut().find(|row| row.id == id)
+    {
+        row.disk = row.disk.saturating_sub(*disk);
+        row.recommended = false;
+    }
     if matches!(outcome, Outcome::Closed { .. }) {
         lock(&state.targets).remove(id);
         if let Target::Deep { item } = &target {
@@ -1348,12 +1399,27 @@ fn close_now(state: &CleanState, id: &str, force: bool) -> Outcome {
 
 /// Close from the Running list. Deep clean items only go through
 /// `deep_run`: one clean at a time, tracked, never alongside a look.
-fn close_item(state: &CleanState, id: &str, force: bool) -> Outcome {
-    if matches!(lock(&state.targets).get(id), Some(Target::Deep { .. })) {
+fn close_item(
+    state: &CleanState,
+    id: &str,
+    force: bool,
+    confirmed_context: Option<&str>,
+) -> Outcome {
+    let targets = lock(&state.targets);
+    if let Some(Target::Container { docker, .. } | Target::DockerDisk { docker, .. }) =
+        targets.get(id)
+        && confirmed_context != Some(docker.context.as_str())
+    {
+        return Outcome::Refused {
+            message: "Confirm the scanned Docker context first.".into(),
+        };
+    }
+    if matches!(targets.get(id), Some(Target::Deep { .. })) {
         return Outcome::Refused {
             message: "Use Clean in Deep clean".into(),
         };
     }
+    drop(targets);
     close_now(state, id, force)
 }
 
@@ -1414,6 +1480,7 @@ fn set_settings(state: &CleanState, change: &SettingsChange) -> Result<Settings,
 struct Args {
     id: String,
     force: bool,
+    docker_context: Option<String>,
     ids: Vec<String>,
     permanent: Vec<String>,
     rescan: bool,
@@ -1446,7 +1513,12 @@ fn run_op(state: &'static CleanState, op: &str, args: &Value) -> Result<Value, S
         }
         "close" => {
             let a = parsed()?;
-            to_value(close_item(state, &a.id, a.force))
+            to_value(close_item(
+                state,
+                &a.id,
+                a.force,
+                a.docker_context.as_deref(),
+            ))
         }
         "ignore" => ignore_item(state, &parsed()?.id).map(|()| Value::Null),
         "sweep" => to_value(lock(&state.sweepable).clone()),
@@ -1635,6 +1707,41 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_rows_remain_actionable_without_counting_as_cleaned() {
+        let mut done = CleanDone::default();
+        let mut outcomes = HashMap::new();
+        for (key, failed, bytes) in [("partial", 1, 30), ("ok", 0, 20)] {
+            let outcome = deep_outcome(Ok(deepclean::Cleaned {
+                bytes,
+                trashed: true,
+                failed,
+            }));
+            done.record(
+                key.into(),
+                deepclean::Removal::Trash,
+                outcome,
+                &mut outcomes,
+            );
+        }
+        done.record(
+            "failed".into(),
+            deepclean::Removal::Delete,
+            deep_outcome(Err(deepclean::CleanError::Blocked("Busy".into()))),
+            &mut outcomes,
+        );
+        assert_eq!(
+            (done.count, done.incomplete, done.cleared, done.trashed),
+            (1, 2, 0, 50)
+        );
+        assert_eq!(done.keys, ["ok"]);
+        assert!(
+            matches!(&outcomes["partial"], Outcome::Partial { message, disk:30 } if message.contains("1 couldn't be removed"))
+        );
+        assert!(matches!(outcomes["failed"], Outcome::Refused { .. }));
+        assert_eq!(serde_json::to_value(&done).unwrap()["incomplete"], 2);
+    }
+
+    #[test]
     fn deep_clean_reuses_a_look_for_ten_minutes() {
         let now = 1_000_000;
         let mut d = DeepStatus::default();
@@ -1714,7 +1821,7 @@ mod tests {
     fn closing_an_unknown_id_is_refused() {
         let (state, dir) = test_state("close");
         assert!(matches!(
-            close_item(&state, "p1-0", false),
+            close_item(&state, "p1-0", false, None),
             Outcome::Refused { .. }
         ));
         assert!(ignore_item(&state, "p1-0").is_err());

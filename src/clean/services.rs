@@ -21,6 +21,7 @@ pub struct Container {
     pub started_at: Option<u64>,
     /// Network + disk bytes moved since it started (cumulative).
     pub io: u64,
+    pub auto_remove: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -70,11 +71,96 @@ fn find_docker() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
-/// Runs a program with fixed arguments (never through a shell), with a time limit.
-fn run(program: &PathBuf, args: &[&str], timeout: Duration) -> Result<String, String> {
-    let mut cmd = Command::new(program);
-    cmd.args(args);
-    run_command(cmd, timeout)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Docker {
+    program: PathBuf,
+    pub context: String,
+    host: String,
+    engine: String,
+    pub desktop: bool,
+}
+
+const DOCKER_CHANGED: &str = "Docker changed or is unavailable. Scan again.";
+
+fn local_endpoint(host: &str) -> bool {
+    host.strip_prefix("unix:///").is_some_and(|p| !p.is_empty())
+        || host
+            .strip_prefix("npipe:////./pipe/")
+            .is_some_and(|p| !p.is_empty() && !p.contains(['/', '\\']))
+}
+
+impl Docker {
+    pub fn current() -> Option<Self> {
+        let program = find_docker()?;
+        let mut cmd = Command::new(&program);
+        cmd.args([
+            "context",
+            "inspect",
+            "--format",
+            "{{.Name}}\t{{.Endpoints.docker.Host}}",
+        ]);
+        let endpoint = run_command(cmd, Duration::from_secs(4)).ok()?;
+        let (context, host) = endpoint.trim_end().split_once('\t')?;
+        if !local_endpoint(host)
+            || context.is_empty()
+            || context.len() > 80
+            || !context
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+        {
+            return None;
+        }
+        let mut docker = Self {
+            program,
+            context: context.into(),
+            host: host.into(),
+            engine: String::new(),
+            desktop: false,
+        };
+        let details = run(
+            &docker,
+            &["info", "--format", "{{.ID}}\t{{.OperatingSystem}}"],
+            Duration::from_secs(5),
+        )
+        .ok()?;
+        let (engine, os) = details.trim_end().split_once('\t')?;
+        if engine.is_empty()
+            || !engine
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-:".contains(&b))
+        {
+            return None;
+        }
+        docker.engine = engine.into();
+        docker.desktop = os == "Docker Desktop";
+        Some(docker)
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(&self.program);
+        // Pin the socket even if the user changes contexts between the check and the action.
+        cmd.env_remove("DOCKER_CONTEXT")
+            .env_remove("DOCKER_HOST")
+            .env_remove("BUILDX_BUILDER")
+            .args(["--host", &self.host])
+            .args(args);
+        cmd
+    }
+
+    pub fn verify(&self) -> Result<(), String> {
+        self.check_identity(Self::current().as_ref())
+    }
+
+    fn check_identity(&self, live: Option<&Self>) -> Result<(), String> {
+        if live != Some(self) {
+            return Err(DOCKER_CHANGED.into());
+        }
+        Ok(())
+    }
+}
+
+fn run(docker: &Docker, args: &[&str], timeout: Duration) -> Result<String, String> {
+    run_command(docker.command(args), timeout)
 }
 
 /// Runs a prepared command (no stdin, stderr dropped) and returns its
@@ -182,10 +268,14 @@ struct DfLine {
 /// One Docker size: "12.5MiB", "1.2kB", "3.4GB", "0B". Docker prints memory in
 /// binary units (MiB) and traffic/disk in decimal ones (kB, MB, GB).
 pub fn parse_size(s: &str) -> u64 {
+    checked_size(s).unwrap_or(0)
+}
+
+fn checked_size(s: &str) -> Option<u64> {
     let s = s.trim();
     let idx = s.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(s.len());
     let (num, unit) = s.split_at(idx);
-    let n: f64 = num.trim().parse().unwrap_or(0.0);
+    let n: f64 = num.trim().parse().ok()?;
     let mult = match unit.trim() {
         "B" => 1.0,
         "kB" | "KB" => 1e3,
@@ -196,9 +286,10 @@ pub fn parse_size(s: &str) -> u64 {
         "MiB" => 1024.0 * 1024.0,
         "GiB" => 1024.0_f64.powi(3),
         "TiB" => 1024.0_f64.powi(4),
-        _ => 0.0,
+        _ => return None,
     };
-    (n * mult).round() as u64
+    let bytes = n * mult;
+    (bytes.is_finite() && bytes >= 0.0 && bytes < u64::MAX as f64).then(|| bytes.round() as u64)
 }
 
 /// "12.5MiB / 7.6GiB" -> the first number (memory used).
@@ -207,8 +298,9 @@ fn parse_mem(s: &str) -> u64 {
 }
 
 /// "1.2kB / 3.4MB" -> both sides added (in + out).
-fn parse_pair_sum(s: &str) -> u64 {
-    s.split('/').map(parse_size).sum()
+fn parse_pair_sum(s: &str) -> Option<u64> {
+    let (a, b) = s.split_once('/')?;
+    checked_size(a)?.checked_add(checked_size(b)?)
 }
 
 /// "2026-10-12T03:04:05.123456789Z" -> Unix seconds.
@@ -245,33 +337,73 @@ pub fn is_container_id(id: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-/// Running containers with CPU, memory, traffic and start time. `None` when
-/// Docker isn't installed or its engine isn't running.
-pub fn docker_containers() -> Option<Vec<Container>> {
-    let docker = find_docker()?;
+fn measured_containers(rows: Vec<PsLine>, stats: &str, inspected: &str) -> Option<Vec<Container>> {
+    let mut samples = std::collections::HashMap::new();
+    for line in stats.lines() {
+        let sample: StatsLine = serde_json::from_str(line).ok()?;
+        if samples.insert(sample.id.clone(), sample).is_some() {
+            return None;
+        }
+    }
+    let mut states = std::collections::HashMap::new();
+    for line in inspected.lines() {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        let [id, started, auto, "running"] = fields.as_slice() else {
+            return None;
+        };
+        if states
+            .insert(*id, (parse_started(started)?, auto.parse::<bool>().ok()?))
+            .is_some()
+        {
+            return None;
+        }
+    }
+    rows.into_iter()
+        .map(|row| {
+            let sample = samples.remove(&row.id)?;
+            let (started, auto_remove) = states.remove(row.id.as_str())?;
+            let cpu = sample.cpu.strip_suffix('%')?.trim().parse::<f32>().ok()?;
+            if !cpu.is_finite() || cpu < 0.0 || parse_mem(&sample.mem) == 0 {
+                return None;
+            }
+            Some(Container {
+                project: compose_project(&row.labels),
+                id: row.id,
+                name: row.names,
+                image: row.image,
+                cpu,
+                memory: parse_mem(&sample.mem),
+                started_at: Some(started),
+                auto_remove,
+                io: parse_pair_sum(&sample.net)?.checked_add(parse_pair_sum(&sample.block)?)?,
+            })
+        })
+        .collect()
+}
+
+pub fn docker_containers(docker: &Docker) -> Option<Vec<Container>> {
     let ps = run(
-        &docker,
+        docker,
         &["ps", "--no-trunc", "--format", "{{json .}}"],
         Duration::from_secs(4),
     )
     .ok()?;
-    let mut containers: Vec<Container> = ps
+    let rows = ps
         .lines()
-        .filter_map(|l| serde_json::from_str::<PsLine>(l).ok())
-        .filter(|c| is_container_id(&c.id))
-        .map(|c| Container {
-            project: compose_project(&c.labels),
-            id: c.id,
-            name: c.names,
-            image: c.image,
-            ..Default::default()
-        })
-        .collect();
-    if containers.is_empty() {
-        return Some(containers);
+        .map(serde_json::from_str::<PsLine>)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    if rows
+        .iter()
+        .any(|row| row.id.len() != 64 || !is_container_id(&row.id))
+    {
+        return None;
     }
-    if let Ok(stats) = run(
-        &docker,
+    if rows.is_empty() {
+        return Some(Vec::new());
+    }
+    let stats = run(
+        docker,
         &[
             "stats",
             "--no-stream",
@@ -280,34 +412,17 @@ pub fn docker_containers() -> Option<Vec<Container>> {
             "{{json .}}",
         ],
         Duration::from_secs(8),
-    ) {
-        for s in stats
-            .lines()
-            .filter_map(|l| serde_json::from_str::<StatsLine>(l).ok())
-        {
-            if let Some(c) = containers
-                .iter_mut()
-                .find(|c| c.id.starts_with(&s.id) || s.id.starts_with(&c.id))
-            {
-                c.cpu = s.cpu.trim_end_matches('%').trim().parse().unwrap_or(0.0);
-                c.memory = parse_mem(&s.mem);
-                c.io = parse_pair_sum(&s.net) + parse_pair_sum(&s.block);
-            }
-        }
-    }
-    // Start times, in one call. Ids are validated hex, passed as arguments.
-    let mut args = vec!["inspect", "--format", "{{.Id}} {{.State.StartedAt}}"];
-    args.extend(containers.iter().map(|c| c.id.as_str()));
-    if let Ok(out) = run(&docker, &args, Duration::from_secs(6)) {
-        for line in out.lines() {
-            if let Some((id, started)) = line.split_once(' ')
-                && let Some(c) = containers.iter_mut().find(|c| c.id == id)
-            {
-                c.started_at = parse_started(started);
-            }
-        }
-    }
-    Some(containers)
+    )
+    .ok()?;
+    let mut args = vec![
+        "container",
+        "inspect",
+        "--format",
+        "{{.Id}} {{.State.StartedAt}} {{.HostConfig.AutoRemove}} {{.State.Status}}",
+    ];
+    args.extend(rows.iter().map(|row| row.id.as_str()));
+    let inspected = run(docker, &args, Duration::from_secs(6)).ok()?;
+    measured_containers(rows, &stats, &inspected)
 }
 
 /// What Docker could give back on disk.
@@ -315,17 +430,19 @@ pub fn docker_containers() -> Option<Vec<Container>> {
 pub struct DockerDisk {
     /// Build cache Docker can rebuild on demand (what `builder prune --all` frees).
     pub build_cache: u64,
+    pub cache_ids: Vec<String>,
     /// Seconds since any build cache was last used (None = unknown).
     pub build_cache_idle: Option<u64>,
     /// Untagged ("dangling") images left over from rebuilds.
     pub dangling_images: u64,
+    pub dangling_ids: Vec<String>,
     /// Older versions of images you also have newer versions of, unused.
     pub old_images: Vec<OldImage>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct OldImage {
-    /// "repo:tag", what `docker rmi` gets.
+    pub id: String,
     pub reference: String,
     pub size: u64,
 }
@@ -349,8 +466,12 @@ struct ImageLine {
 
 #[derive(Deserialize)]
 struct CacheRecord {
+    #[serde(rename = "ID")]
+    id: String,
+    #[serde(rename = "Reclaimable")]
+    reclaimable: bool,
     #[serde(rename = "LastUsedAt", default)]
-    last_used: String,
+    last_used: Option<String>,
 }
 
 /// An image only counts as an old version this long after it was built.
@@ -444,6 +565,7 @@ fn pick_old_images(
                 continue;
             }
             out.push(OldImage {
+                id: l.id.clone(),
                 reference: format!("{}:{}", l.repository, l.tag),
                 size: parse_size(&l.size),
             });
@@ -463,17 +585,18 @@ pub fn is_image_ref(r: &str) -> bool {
         })
 }
 
-fn old_images_now(docker: &PathBuf, now: u64) -> Option<Vec<OldImage>> {
+fn old_images_now(docker: &Docker, now: u64) -> Option<Vec<OldImage>> {
     let images = run(
         docker,
         &["images", "--no-trunc", "--format", "{{json .}}"],
         Duration::from_secs(10),
     )
     .ok()?;
-    let lines: Vec<ImageLine> = images
+    let lines = images
         .lines()
-        .filter_map(|l| serde_json::from_str(l).ok())
-        .collect();
+        .map(serde_json::from_str::<ImageLine>)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
     // Image ids used by every container, running or stopped.
     let mut used = std::collections::HashSet::new();
     let ids = run(
@@ -482,25 +605,102 @@ fn old_images_now(docker: &PathBuf, now: u64) -> Option<Vec<OldImage>> {
         Duration::from_secs(6),
     )
     .ok()?;
-    let ids: Vec<&str> = ids
-        .lines()
-        .map(str::trim)
-        .filter(|i| is_container_id(i))
-        .collect();
+    let ids: Vec<&str> = ids.lines().map(str::trim).collect();
+    if ids.iter().any(|id| !is_container_id(id)) {
+        return None;
+    }
     if !ids.is_empty() {
         let mut args = vec!["inspect", "--format", "{{.Image}}"];
         args.extend(ids.iter().copied());
         // If we can't tell what's in use, suggest nothing (fail closed).
         let out = run(docker, &args, Duration::from_secs(8)).ok()?;
+        if out.lines().count() != ids.len() || !out.lines().all(image_id) {
+            return None;
+        }
         used.extend(out.lines().map(|l| l.trim().to_string()));
     }
-    Some(pick_old_images(&lines, &used, now))
+    let mut old = pick_old_images(&lines, &used, now);
+    old.retain(|img| image_id(&img.id) && lines.iter().filter(|row| row.id == img.id).count() == 1);
+    Some(old)
 }
 
-pub fn docker_disk() -> Option<DockerDisk> {
-    let docker = find_docker()?;
+fn image_id(id: &str) -> bool {
+    id.strip_prefix("sha256:")
+        .is_some_and(|hash| hash.len() == 64 && is_container_id(hash))
+}
+
+fn dangling(docker: &Docker) -> Option<(u64, Vec<String>)> {
+    let out = run(
+        docker,
+        &[
+            "images",
+            "--no-trunc",
+            "--filter",
+            "dangling=true",
+            "--format",
+            "{{.ID}} {{.Size}}",
+        ],
+        Duration::from_secs(8),
+    )
+    .ok()?;
+    let mut ids = Vec::new();
+    let mut bytes = 0u64;
+    for line in out.lines() {
+        let (id, size) = line.split_once(' ')?;
+        if !image_id(id) {
+            return None;
+        }
+        ids.push(id.to_string());
+        bytes = bytes.checked_add(checked_size(size)?)?;
+    }
+    ids.sort();
+    ids.dedup();
+    Some((bytes, ids))
+}
+
+fn cache_records(docker: &Docker) -> Option<(Vec<String>, Option<u64>)> {
+    let du = run(
+        docker,
+        &["buildx", "du", "--builder", "default", "--format", "json"],
+        Duration::from_secs(10),
+    )
+    .ok()?;
+    let mut records = Vec::new();
+    let mut ages = Vec::new();
+    for line in du.lines() {
+        let record: CacheRecord = serde_json::from_str(line).ok()?;
+        if record.reclaimable {
+            ages.push(record.last_used.as_deref().and_then(|last| {
+                parse_ago(last).or_else(|| {
+                    parse_started(last).map(|at| super::app::now_secs().saturating_sub(at))
+                })
+            }));
+            records.push(record.id);
+        }
+    }
+    records.sort();
+    let age = ages.into_iter().min().flatten();
+    Some((records, age))
+}
+
+fn cache_filter(ids: &[String]) -> Option<String> {
+    if ids.is_empty()
+        || ids.iter().any(|id| {
+            id.is_empty()
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_:".contains(&b))
+        })
+    {
+        return None;
+    }
+    let filter = format!("id~=^({})$", ids.join("|"));
+    (filter.len() < 24_000).then_some(filter)
+}
+
+pub fn docker_disk(docker: &Docker) -> Option<DockerDisk> {
     let df = run(
-        &docker,
+        docker,
         &["system", "df", "--format", "{{json .}}"],
         Duration::from_secs(15),
     )
@@ -510,72 +710,48 @@ pub fn docker_disk() -> Option<DockerDisk> {
         .lines()
         .filter_map(|l| serde_json::from_str::<DfLine>(l).ok())
     {
-        if row.kind == "Build Cache" {
+        if row.kind == "Build Cache"
+            && let Some((ids, age)) = cache_records(docker)
+            && cache_filter(&ids).is_some()
+        {
             disk.build_cache = parse_size(row.reclaimable.split('(').next().unwrap_or(""));
+            disk.cache_ids = ids;
+            disk.build_cache_idle = age;
         }
     }
-    if disk.build_cache > 0
-        && let Ok(du) = run(
-            &docker,
-            &["buildx", "du", "--format", "{{json .}}"],
-            Duration::from_secs(10),
-        )
-    {
-        // The most recent use of any cache record; unknown phrasing -> unknown.
-        let ages: Vec<Option<u64>> = du
-            .lines()
-            .filter_map(|l| serde_json::from_str::<CacheRecord>(l).ok())
-            .map(|r| parse_ago(&r.last_used))
-            .collect();
-        if !ages.is_empty() && ages.iter().all(Option::is_some) {
-            disk.build_cache_idle = ages.into_iter().flatten().min();
-        }
-    }
-    if let Ok(out) = run(
-        &docker,
-        &[
-            "images",
-            "--filter",
-            "dangling=true",
-            "--format",
-            "{{.Size}}",
-        ],
-        Duration::from_secs(8),
-    ) {
-        disk.dangling_images = out.lines().map(parse_size).sum();
-    }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    disk.old_images = old_images_now(&docker, now).unwrap_or_default();
+    (disk.dangling_images, disk.dangling_ids) = dangling(docker).unwrap_or_default();
+    disk.old_images = old_images_now(docker, super::app::now_secs()).unwrap_or_default();
     Some(disk)
 }
 
-/// Clears all build cache Docker can rebuild (never cache a running build
-/// is using). Returns bytes freed.
-pub fn docker_prune_build_cache() -> Result<u64, String> {
-    let docker = find_docker().ok_or("Docker isn't available")?;
-    run(
-        &docker,
-        &["builder", "prune", "--force", "--all"],
-        Duration::from_secs(180),
-    )
-    .map(|o| parse_reclaimed(&o))
+pub fn docker_prune_build_cache(docker: &Docker, ids: &[String]) -> Result<u64, String> {
+    let filter = cache_filter(ids).ok_or(DOCKER_CHANGED)?;
+    if !cache_records(docker).is_some_and(|(current, _)| current == ids) {
+        return Err(DOCKER_CHANGED.into());
+    }
+    docker.verify()?;
+    let output = run(
+        docker,
+        &[
+            "buildx",
+            "prune",
+            "--builder",
+            "default",
+            "--filter",
+            &filter,
+            "--force",
+            "--all",
+        ],
+        Duration::from_secs(90),
+    )?;
+    let (left, _) = cache_records(docker).ok_or("Couldn't verify cache cleanup. Scan again.")?;
+    if ids.iter().any(|id| left.binary_search(id).is_ok()) {
+        return Err("Cache cleanup incomplete. Scan again.".into());
+    }
+    Ok(parse_reclaimed(&output))
 }
 
-/// Removes untagged images only (never ones with a name). Returns bytes freed.
-pub fn docker_prune_dangling_images() -> Result<u64, String> {
-    let docker = find_docker().ok_or("Docker isn't available")?;
-    run(
-        &docker,
-        &["image", "prune", "--force"],
-        Duration::from_secs(120),
-    )
-    .map(|o| parse_reclaimed(&o))
-}
-
-fn images_size(docker: &PathBuf) -> Option<u64> {
+fn images_size(docker: &Docker) -> Option<u64> {
     let df = run(
         docker,
         &["system", "df", "--format", "{{json .}}"],
@@ -595,48 +771,54 @@ fn images_size(docker: &PathBuf) -> Option<u64> {
         .map(|r| parse_size(&r.size))
 }
 
-/// Removes the given old image versions, re-checking each one first: it must
-/// still be an unused old version right now. Uses plain `docker rmi` (never
-/// `-f`), which Docker itself refuses for images any container uses.
-/// Returns (removed, bytes freed).
-pub fn docker_remove_old_images(refs: &[String]) -> Result<(usize, u64), String> {
-    let docker = find_docker().ok_or("Docker isn't available")?;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let still_old: std::collections::HashSet<String> = old_images_now(&docker, now)
-        .ok_or("Couldn't check images")?
-        .into_iter()
-        .map(|i| i.reference)
-        .collect();
-    let before = images_size(&docker);
-    let mut removed = 0;
-    for r in refs
-        .iter()
-        .filter(|r| is_image_ref(r) && still_old.contains(*r))
-    {
-        if run(&docker, &["rmi", "--", r], Duration::from_secs(60)).is_ok() {
-            removed += 1;
+pub fn docker_remove_images(
+    docker: &Docker,
+    ids: &[String],
+    old: Option<&[OldImage]>,
+) -> Result<u64, String> {
+    let before = images_size(docker);
+    let current = if let Some(images) = old {
+        let fresh = old_images_now(docker, super::app::now_secs()).ok_or(DOCKER_CHANGED)?;
+        if fresh != images {
+            return Err(DOCKER_CHANGED.into());
         }
+        fresh.into_iter().map(|img| img.id).collect::<Vec<_>>()
+    } else {
+        dangling(docker).ok_or(DOCKER_CHANGED)?.1
+    };
+    if ids.is_empty() || current != ids || !ids.iter().all(|id| image_id(id)) {
+        return Err(DOCKER_CHANGED.into());
     }
-    if removed == 0 {
-        return Err("Nothing could be removed".into());
-    }
-    let freed = match (before, images_size(&docker)) {
+    docker.verify()?;
+    let mut args = vec!["rmi", "--no-prune", "--"];
+    args.extend(ids.iter().map(String::as_str));
+    run(docker, &args, Duration::from_secs(60))
+        .map_err(|_| "Image cleanup incomplete. Scan again.")?;
+    Ok(match (before, images_size(docker)) {
         (Some(b), Some(a)) => b.saturating_sub(a),
         _ => 0,
-    };
-    Ok((removed, freed))
+    })
 }
 
-/// `docker stop`: Docker's own polite stop (SIGTERM, then kill after 10 s).
-pub fn docker_stop(id: &str) -> Result<(), String> {
-    if !is_container_id(id) {
-        return Err("Not a container id".into());
+fn still_quiet(previous: &Container, current: &Container) -> bool {
+    !previous.auto_remove
+        && !current.auto_remove
+        && current.id == previous.id
+        && current.name == previous.name
+        && previous.started_at.is_some()
+        && current.started_at == previous.started_at
+        && current.cpu < 1.0
+        && previous.cpu < 1.0
+        && current.io == previous.io
+}
+
+pub fn docker_stop(docker: &Docker, previous: &Container) -> Result<(), String> {
+    let fresh = docker_containers(docker).ok_or("Can't confirm Docker activity. Scan again.")?;
+    if !fresh.iter().any(|c| still_quiet(previous, c)) {
+        return Err("Container changed or is active. Scan again.".into());
     }
-    let docker = find_docker().ok_or("Docker isn't available")?;
-    run(&docker, &["stop", id], Duration::from_secs(30)).map(|_| ())
+    docker.verify()?;
+    run(docker, &["stop", &previous.id], Duration::from_secs(30)).map(|_| ())
 }
 
 #[derive(Deserialize)]
@@ -757,6 +939,92 @@ mod tests {
     use super::*;
 
     #[test]
+    fn docker_needs_complete_live_stats_and_matching_identity() {
+        let rows =
+            || vec![serde_json::from_str(r#"{"ID":"abc","Names":"data","Image":"test"}"#).unwrap()];
+        let stats = r#"{"ID":"abc","CPUPerc":"0.0%","MemUsage":"5MiB / 1GiB","NetIO":"0B / 1MB","BlockIO":"0B / 0B"}"#;
+        let info = "abc 2026-10-12T03:04:05Z false running";
+        for bad in [
+            String::new(),
+            stats.replace("abc", "ab"),
+            stats.replace("0.0%", "--"),
+            stats.replace("5MiB / 1GiB", "0B / 0B"),
+            stats.replace("1MB", "?"),
+            stats.replace("0B / 0B", ""),
+        ] {
+            assert!(measured_containers(rows(), &bad, info).is_none());
+        }
+        assert!(measured_containers(rows(), stats, "").is_none());
+        let original = measured_containers(rows(), stats, info).unwrap().remove(0);
+        assert!(still_quiet(&original, &original));
+        for changed in [info.replace("false", "true"), info.replace("05Z", "07Z")] {
+            assert!(!still_quiet(
+                &original,
+                &measured_containers(rows(), stats, &changed).unwrap()[0]
+            ));
+        }
+        for changed in [stats.replace("0.0%", "1.0%"), stats.replace("1MB", "2MB")] {
+            assert!(!still_quiet(
+                &original,
+                &measured_containers(rows(), &changed, info).unwrap()[0]
+            ));
+        }
+    }
+
+    #[test]
+    fn cleanup_is_pinned_to_a_local_engine_and_specific_objects() {
+        for host in [
+            "tcp://example:2375",
+            "ssh://prod",
+            "npipe:////remote/pipe/docker_engine",
+            "",
+        ] {
+            assert!(!local_endpoint(host));
+        }
+        for host in [
+            "unix:///var/run/docker.sock",
+            "npipe:////./pipe/docker_engine",
+        ] {
+            assert!(local_endpoint(host));
+            let docker = Docker {
+                program: "docker".into(),
+                context: "default".into(),
+                host: host.into(),
+                engine: "local".into(),
+                desktop: false,
+            };
+            assert!(docker.check_identity(Some(&docker)).is_ok());
+            assert!(docker.check_identity(None).is_err());
+            for changed in [
+                Docker {
+                    engine: "replaced".into(),
+                    ..docker.clone()
+                },
+                Docker {
+                    host: "unix:///other.sock".into(),
+                    ..docker.clone()
+                },
+                Docker {
+                    context: "different".into(),
+                    ..docker.clone()
+                },
+            ] {
+                assert!(docker.check_identity(Some(&changed)).is_err());
+            }
+            let cmd = docker.command(&["ps"]);
+            assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["--host", host, "ps"]);
+        }
+        assert!(cache_filter(&[]).is_none());
+        assert!(cache_filter(&[".*".into()]).is_none());
+        assert_eq!(
+            cache_filter(&["ab".into(), "cd".into()]).as_deref(),
+            Some("id~=^(ab|cd)$")
+        );
+        assert!(!image_id("repo:tag"));
+        assert!(image_id(&format!("sha256:{}", "a".repeat(64))));
+    }
+
+    #[test]
     fn memory_strings() {
         assert_eq!(
             parse_mem("12.5MiB / 7.6GiB"),
@@ -805,7 +1073,7 @@ mod tests {
             parse_mem("12.5MiB / 7.6GiB"),
             (12.5 * 1024.0 * 1024.0) as u64
         );
-        assert_eq!(parse_pair_sum("1.2kB / 3.4MB"), 1200 + 3_400_000);
+        assert_eq!(parse_pair_sum("1.2kB / 3.4MB"), Some(1200 + 3_400_000));
         assert_eq!(
             parse_reclaimed("Deleted build cache objects:\nabc\n\nTotal reclaimed space: 1.25GB\n"),
             1_250_000_000
@@ -830,7 +1098,7 @@ mod tests {
         let stats = r#"{"BlockIO":"4.1MB / 0B","CPUPerc":"0.02%","Container":"abc","ID":"0123456789ab","MemPerc":"0.5%","MemUsage":"38.2MiB / 7.6GiB","Name":"db","NetIO":"1.2kB / 860B","PIDs":"7"}"#;
         let s: StatsLine = serde_json::from_str(stats).unwrap();
         assert_eq!(
-            parse_pair_sum(&s.net) + parse_pair_sum(&s.block),
+            parse_pair_sum(&s.net).unwrap() + parse_pair_sum(&s.block).unwrap(),
             1200 + 860 + 4_100_000
         );
         let df = r#"{"Active":"0","Reclaimable":"12.3GB (100%)","Size":"12.3GB","TotalCount":"40","Type":"Build Cache"}"#;

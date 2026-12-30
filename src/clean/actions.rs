@@ -35,6 +35,10 @@ pub enum Outcome {
         freed: u64,
         disk: u64,
     },
+    Partial {
+        message: String,
+        disk: u64,
+    },
     /// Asked politely, but it's still running (maybe asking to save).
     StillRunning {
         message: String,

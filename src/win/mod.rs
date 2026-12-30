@@ -14,6 +14,7 @@
 mod audio;
 mod capture;
 pub mod clipboard;
+mod clipboard_privacy;
 mod colour;
 mod dictate;
 mod draw;

@@ -55,13 +55,15 @@ jobs:
       - name: Test
         run: cargo test --locked
 
-      - name: Test Mac conversion and capture retention
+      - name: Test Mac conversion, capture retention and clipboard privacy
         if: runner.os == 'macOS'
         run: |
           swiftc src/dictation/conversionOutput.swift scripts/conversion-test.swift -o "$RUNNER_TEMP/conversion-test"
           "$RUNNER_TEMP/conversion-test"
           swiftc src/dictation/mediaRetention.swift scripts/retention-test.swift -o "$RUNNER_TEMP/retention-test"
           "$RUNNER_TEMP/retention-test"
+          swiftc src/dictation/pastePrivacy.swift scripts/paste-privacy-test.swift -o "$RUNNER_TEMP/paste-privacy-test"
+          "$RUNNER_TEMP/paste-privacy-test"
 
   windows:
     runs-on: windows-latest

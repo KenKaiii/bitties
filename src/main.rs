@@ -39,6 +39,7 @@ mod win;
     clippy::cast_sign_loss
 )]
 mod win {
+    mod clipboard_privacy;
     pub mod draw;
     pub mod manifest;
     pub mod sketch;

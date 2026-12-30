@@ -46,7 +46,13 @@ interface DeepStatus {
 	progress: { step: string; done: number; total: number; found: number; fraction: number } | null;
 	rows: DeepRow[];
 	cleaning: { keys: string[]; done: number; current: string | null } | null;
-	lastClean: { cleared: number; trashed: number; count: number; finishedAt: number } | null;
+	lastClean: {
+		cleared: number;
+		trashed: number;
+		count: number;
+		incomplete: number;
+		finishedAt: number;
+	} | null;
 	outcomes: Record<string, Outcome>;
 }
 
@@ -67,10 +73,12 @@ interface ScanResult {
 
 interface ServicesResult {
 	suggestions: Suggestion[];
+	dockerContext: string | null;
 }
 
 type Outcome =
 	| { status: "closed"; message: string; freed: number; disk: number }
+	| { status: "partial"; message: string; disk: number }
 	| { status: "still_running" | "needs_force" | "refused" | "failed"; message: string };
 
 interface Settings {
@@ -185,10 +193,13 @@ export function setupClean(send: Send, react: React = () => {}) {
 	function request<T>(op: string, args: Record<string, unknown> = {}): Promise<T> {
 		return new Promise<T>((resolve, reject) => {
 			const req = nextReq++;
-			const timer = window.setTimeout(() => {
-				pending.delete(req);
-				reject(new Error("Bitties didn't answer. Try again."));
-			}, 120_000);
+			const timer = window.setTimeout(
+				() => {
+					pending.delete(req);
+					reject(new Error("Bitties didn't answer. Try again."));
+				},
+				op === "close" && "docker_context" in args ? 180_000 : 120_000,
+			);
 			pending.set(req, { resolve: (value) => resolve(value as T), reject, timer });
 			if (!send({ action: "clean", op, req, args })) {
 				window.clearTimeout(timer);
@@ -257,7 +268,10 @@ export function setupClean(send: Send, react: React = () => {}) {
 		const rows = [...(scan?.suggestions ?? []), ...(services?.suggestions ?? [])];
 		return rows.sort((a, b) => Number(b.recommended) - Number(a.recommended));
 	};
-	const runningTicked = (s: Suggestion) => runningChoice.get(s.key) ?? s.recommended;
+	const dockerRow = (row: Suggestion) =>
+		row.kind === "docker_disk" || row.kind === "docker_container";
+	const runningKey = (row: Suggestion) => (dockerRow(row) ? row.id : row.key);
+	const runningTicked = (row: Suggestion) => runningChoice.get(runningKey(row)) ?? row.recommended;
 	const choiceKey = (r: DeepRow) => (r.removal === "simulator" ? r.id : r.key);
 	const deepTicked = (r: DeepRow) =>
 		deepChoice.get(choiceKey(r)) ?? (r.removal !== "simulator" && r.recommended);
@@ -374,7 +388,7 @@ export function setupClean(send: Send, react: React = () => {}) {
 	function runningItem(row: Suggestion, sync: () => void): HTMLLIElement {
 		const size = row.disk > 0 ? bytes(row.disk) : bytes(row.memory);
 		const { item, actions } = checkRow(row, runningTicked(row), size, (on) => {
-			runningChoice.set(row.key, on);
+			runningChoice.set(runningKey(row), on);
 			sync();
 			resetConfirm();
 			updateFooter();
@@ -417,6 +431,8 @@ export function setupClean(send: Send, react: React = () => {}) {
 	function renderRunning() {
 		const rows = runningRows();
 		const keys = new Set(rows.map((r) => r.key));
+		const live = new Set(rows.map(runningKey));
+		for (const key of runningChoice.keys()) if (!live.has(key)) runningChoice.delete(key);
 		for (const key of runningOutcomes.keys()) if (!keys.has(key)) runningOutcomes.delete(key);
 		forgetOutcomes("running:", new Set([...runningOutcomes.keys()].map((k) => `running:${k}`)));
 		keepFocus(runningList, () => {
@@ -433,7 +449,7 @@ export function setupClean(send: Send, react: React = () => {}) {
 					runningTicked,
 					groupRows.filter((r) => runningOutcomes.has(r.key)).map((r) => `running:${r.key}`),
 					(on) => {
-						for (const row of groupRows) runningChoice.set(row.key, on);
+						for (const row of groupRows) runningChoice.set(runningKey(row), on);
 						resetConfirm();
 						renderRunning();
 					},
@@ -558,9 +574,15 @@ export function setupClean(send: Send, react: React = () => {}) {
 		});
 		const done = d?.lastClean;
 		if (done && !run) {
-			const total = done.cleared + done.trashed;
-			const trash = done.trashed ? ` ${bytes(done.trashed)} is in the Trash.` : "";
-			show(`Cleaned ${done.count}, freed ${bytes(total)}.${trash}`, "success");
+			const summary = [
+				done.incomplete ? `${done.incomplete} incomplete.` : "",
+				done.count ? `Cleaned ${done.count}.` : "",
+				done.cleared ? `Freed ${bytes(done.cleared)}.` : "",
+				done.trashed ? `${bytes(done.trashed)} moved to the Trash.` : "",
+			]
+				.filter(Boolean)
+				.join(" ");
+			show(summary, done.incomplete ? "error" : "success");
 			request("deep_seen").catch(() => {});
 		}
 		updateFooter();
@@ -576,7 +598,9 @@ export function setupClean(send: Send, react: React = () => {}) {
 			goButton.textContent = closing
 				? "Closing…"
 				: confirming
-					? `Yes, close ${ticked.length}`
+					? ticked.some(dockerRow)
+						? "Confirm cleanup"
+						: `Yes, close ${ticked.length}`
 					: !ticked.length
 						? "Nothing ticked"
 						: total > 0
@@ -710,14 +734,18 @@ export function setupClean(send: Send, react: React = () => {}) {
 			show(`Closing ${row.title}…`);
 			let outcome: Outcome;
 			try {
-				outcome = await request<Outcome>("close", { id: row.id, force: false });
+				outcome = await request<Outcome>("close", {
+					id: row.id,
+					force: false,
+					docker_context: dockerRow(row) ? services?.dockerContext : undefined,
+				});
 			} catch (err) {
 				outcome = { status: "failed", message: errorText(err) };
 			}
 			if (outcome.status === "closed") {
 				closed++;
 				freed += outcome.freed + outcome.disk;
-				runningChoice.delete(row.key);
+				runningChoice.delete(runningKey(row));
 				runningOutcomes.delete(row.key);
 			} else {
 				runningOutcomes.set(row.key, outcome);
@@ -728,7 +756,7 @@ export function setupClean(send: Send, react: React = () => {}) {
 		const left = ticked.length - closed;
 		const summary = closed ? `Closed ${closed}, freed ${bytes(freed)}.` : "Nothing closed.";
 		show(
-			left ? `${summary} ${left} still running, see below.` : summary,
+			left ? `${summary} ${left} incomplete. Review the list before retrying.` : summary,
 			left ? "error" : "success",
 		);
 		await refreshScan();
@@ -783,7 +811,7 @@ export function setupClean(send: Send, react: React = () => {}) {
 		const picked = (deep?.rows ?? []).filter(deepTicked);
 		const ids = picked.map((r) => r.id);
 		const permanent = picked.filter((r) => r.removal === "simulator").map((r) => r.id);
-		for (const id of permanent) deepChoice.delete(id);
+		for (const row of picked) deepChoice.delete(choiceKey(row));
 		confirming = false;
 		request<DeepStatus>("deep_run", { ids, permanent })
 			.then((result) => {
@@ -804,7 +832,22 @@ export function setupClean(send: Send, react: React = () => {}) {
 			const ticked = runningRows().filter(runningTicked);
 			const first = ticked[0]?.title ?? "";
 			const names = ticked.length > 1 ? `${first} and ${ticked.length - 1} more` : first;
-			show(`Close ${names}? They can save first.`);
+			const docker = ticked.filter(dockerRow);
+			if (docker.length) {
+				const disk = docker.filter((row) => row.kind === "docker_disk");
+				const stops = docker.length - disk.length;
+				const other = ticked.length - docker.length;
+				const actions = [
+					stops === 1
+						? `stop ${docker.find((row) => row.kind === "docker_container")?.title}`
+						: stops
+							? `stop ${stops} containers`
+							: "",
+					disk.length ? `permanently clear ${disk.map((row) => row.title).join(", ")}` : "",
+					other ? `close ${other} other item${other === 1 ? "" : "s"}` : "",
+				].filter(Boolean);
+				show(`Docker (${services?.dockerContext}): ${actions.join(" and ")}?`, "error");
+			} else show(`Close ${names}? They can save first.`);
 		} else {
 			const ticked = (deep?.rows ?? []).filter(deepTicked);
 			const trashed = ticked.filter((r) => r.removal === "trash").length;
@@ -862,7 +905,7 @@ export function setupClean(send: Send, react: React = () => {}) {
 	});
 
 	sweepButton.addEventListener("click", () => {
-		for (const row of runningRows()) runningChoice.set(row.key, sweep.includes(row.id));
+		for (const row of runningRows()) runningChoice.set(runningKey(row), sweep.includes(row.id));
 		resetConfirm();
 		renderRunning();
 		show("Ticked what's safe to close.");
@@ -986,6 +1029,7 @@ export function setupClean(send: Send, react: React = () => {}) {
 		if (closing || confirming) return Promise.resolve(null);
 		return queue(() => request<ScanResult>("scan"))
 			.then((result) => {
+				if (closing || confirming) return null;
 				scan = result;
 				renderStats(result.stats, result.level);
 				return queue(() => request<ServicesResult | null>("services", { cached: true })).catch(
@@ -993,6 +1037,7 @@ export function setupClean(send: Send, react: React = () => {}) {
 				);
 			})
 			.then((cached) => {
+				if (closing || confirming) return null;
 				if (cached) services = cached;
 				renderRunning();
 				const total = runningRows()
