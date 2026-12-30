@@ -222,14 +222,23 @@ def win_files(root):
                 binaries.add(name)
                 pe_x64(path)
         result[name] = digest(path)
-    require(binaries == WIN_CODE, 'Unexpected or missing native executables')
+    require(binaries == WIN_CODE, f'Native executable inventory mismatch: {sorted(binaries ^ WIN_CODE)}')
     return result
 
 
-def win_snapshot(root, work):
+def win_preflight(root, work):
+    # Hutch writes provisional metadata before postBuild and finalizes it before compression.
+    require(not (work / 'before.json').exists(), 'Duplicate postBuild hook')
+    metadata = root / 'Resources/version.json'
+    require(metadata.is_file() and not metadata.is_symlink(), 'Missing provisional version metadata')
+    check_metadata(metadata, 'dev', True)
     files = win_files(root)
-    require('Resources/version.json' not in files and not (work / 'before.json').exists(),
-            'Missing or late postBuild hook')
+    del files['Resources/version.json']
+    return files
+
+
+def win_snapshot(root, work):
+    files = win_preflight(root, work)
     (work / 'before.json').write_text(json.dumps(files))
 
 
@@ -256,6 +265,7 @@ def win_inspect(source, folder, work):
     archive = folder / WIN_ARCHIVE
     require(digest(archive) == digest(root / 'stable-win-x64-bitties.tar.zst'), 'Wrong Windows sidecar')
     key = json.loads((root / 'stable-win-x64-checksum.json').read_bytes())['hash']
+    require(key and key != 'dev', 'Windows package metadata was not finalized')
     check_metadata(folder / WIN_METADATA, key)
     payload = folder / 'decoded'
     payload.mkdir()
@@ -350,6 +360,8 @@ def main(args):
             seal(target)
         case ['stage']:
             stage(env, Path('transport'), Path('candidate'))
+        case ['win-preflight', root, work]:
+            win_preflight(Path(root), Path(work))
         case ['win-snapshot', root, work]:
             win_snapshot(Path(root), Path(work))
         case ['win-inspect', source, folder, work]:

@@ -58,9 +58,9 @@ if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture
 if ($Mode -eq 'payload') {
     $root = Join-Path $env:ELECTROBUN_BUILD_DIR 'bitties'
     if ($env:ELECTROBUN_BUILD_ENV -ne 'stable' -or $env:ELECTROBUN_OS -ne 'win' -or
-        $env:ELECTROBUN_ARCH -ne 'x64' -or (Test-Path "$root/Resources/version.json") -or
-        !(Test-Path "$root/bin/main.exe" -PathType Leaf)) { throw 'Wrong postBuild phase' }
+        $env:ELECTROBUN_ARCH -ne 'x64') { throw 'Wrong postBuild target' }
     if ($env:BITTIES_RELEASE_MODE -eq 'win-sign') {
+        Invoke-Release win-preflight $root $env:BITTIES_WIN_TEMP
         Assert-Provider
         Test-Payload $root $true
     } elseif ($env:BITTIES_RELEASE_MODE -ne 'win-rehearse') { throw 'Unexpected build mode' }
