@@ -96,7 +96,25 @@ jobs:
         run: hutch run check
 
       - name: Build
+        if: github.event_name != 'pull_request'
         run: hutch run build
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: github.event_name == 'pull_request'
+        with:
+          python-version: "3.14.11"
+
+      - name: Test Windows signing checks with fixtures
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        run: ./scripts/release-windows-test.ps1
+
+      - name: Build and inspect the unsigned Windows installer
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          $env:RELEASE_VERSION = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          ./scripts/release-windows.ps1 rehearse
 
       - name: Test
         run: cargo test --locked
