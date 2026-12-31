@@ -26,8 +26,10 @@
 	--font: "Bricolage Grotesque", -apple-system, sans-serif;
 	--mono: ui-monospace, "SF Mono", Menlo, monospace;
 	--rail: 28px;
+	--title-left: 84px;
 	--scrollbar: 12px;
 	--scrollbar-gap: 8px;
+	--scroll-thumb: color-mix(in oklch, var(--muted) 80%, var(--paper));
 	--ease: cubic-bezier(0.2, 0, 0, 1);
 	--fast: 140ms;
 	--med: 200ms;
@@ -91,7 +93,8 @@ body {
 	outline: none;
 }
 
-:is(button, a[href], input, select, textarea, summary):focus-visible {
+:is(button, a[href], input, textarea, summary):focus-visible,
+:root:not([data-pointer]) select:focus {
 	outline: 2px solid var(--accent);
 	outline-offset: 2px;
 }
@@ -119,22 +122,37 @@ main {
 	animation: fade-in var(--med) var(--ease);
 }
 
+/* WebKit ignores stable gutters for custom scrollbars until content overflows. */
+.panel-scroll {
+	padding-right: calc(var(--rail) - var(--scrollbar));
+	overflow-y: scroll;
+}
+
+:is(.panel, .pop, .clean-views, .keys-list)::-webkit-scrollbar {
+	width: var(--scrollbar);
+}
+
+:is(.panel, .pop, .clean-views, .keys-list)::-webkit-scrollbar-track {
+	background: transparent;
+}
+
+:is(.panel, .pop, .clean-views, .keys-list)::-webkit-scrollbar-thumb {
+	border: 3px solid transparent;
+	border-radius: var(--scrollbar);
+	background: var(--scroll-thumb) padding-box;
+}
+
+:is(.panel, .pop, .clean-views, .keys-list)::-webkit-scrollbar-thumb:hover {
+	background-color: var(--muted);
+}
+
 /* Panels taller than the window scroll instead of squashing their controls. */
 .panel-scroll > * {
 	flex-shrink: 0;
 }
 
-/* The status line under each title already carries its own reserved space. */
-.head {
+.setup .head {
 	margin-bottom: 12px;
-}
-
-/* Title and actions share a line; the status underneath gets the full width. */
-.head-bar {
-	display: grid;
-	grid-template-columns: minmax(0, 1fr) auto;
-	align-items: center;
-	column-gap: 16px;
 }
 
 h1 {
@@ -143,6 +161,46 @@ h1 {
 	font-weight: 800;
 	line-height: 1.15;
 	letter-spacing: -0.01em;
+}
+
+.setup-step h1 {
+	white-space: nowrap;
+}
+
+/* Windows keeps its native window controls above the webview. */
+:root[data-platform="windows"] {
+	--title-left: var(--rail);
+	--title-top: 10px;
+}
+
+/* Keep titlebar controls with their panel, but outside its scrolling content. */
+.panel:not(.setup) > .head h1,
+.back,
+.more-wrap {
+	position: fixed;
+	top: var(--title-top, 0);
+	z-index: 5;
+}
+
+/* Align the visible chevron, not the edge of its 32px hit area, with a plain title. */
+.back {
+	left: calc(var(--title-left) - 12px);
+}
+
+.panel[data-parent] > .head h1 {
+	margin-left: 20px;
+}
+
+.panel:not(.setup) > .head h1 {
+	left: var(--title-left);
+	font-size: 16px;
+	font-weight: 700;
+	line-height: 32px;
+	pointer-events: none;
+}
+
+.more-wrap {
+	right: var(--rail);
 }
 
 /* Two lines reserved so a longer message never pushes the panel down. */
@@ -161,8 +219,13 @@ h1 {
 	content: attr(data-idle);
 }
 
-.head-bar .status {
-	grid-column: 1 / -1;
+.head > .status {
+	margin: 0 0 12px;
+}
+
+#utilities-status:empty {
+	min-height: 0;
+	margin: 0;
 }
 
 .status[data-tone="success"] {
@@ -293,6 +356,14 @@ h1 {
 	transition: background-color var(--fast) var(--ease);
 }
 
+/* Inset the highlight without shrinking the titlebar button's hit area. */
+.icon-button.back,
+.more-wrap > .icon-button {
+	border: 4px solid transparent;
+	border-radius: 12px;
+	background-clip: padding-box;
+}
+
 .primary:disabled {
 	border-color: transparent;
 	background: var(--wash);
@@ -316,8 +387,13 @@ h1 {
 .quiet:hover:not(:disabled),
 .icon-button:hover:not(:disabled),
 .icon-button[aria-expanded="true"] {
-	background: var(--wash);
+	background-color: var(--wash);
 	color: var(--ink);
+}
+
+.icon-button.back:focus-visible,
+.more-wrap > .icon-button:focus-visible {
+	outline-offset: -2px;
 }
 
 .link:hover:not(:disabled) {
@@ -723,17 +799,13 @@ kbd.down {
 	font-weight: 600;
 }
 
-.more-wrap {
-	position: relative;
-}
-
 .pop {
 	position: absolute;
 	top: calc(100% + 8px);
 	right: 0;
 	z-index: 5;
 	width: 304px;
-	max-height: 360px;
+	max-height: min(360px, 100vh - var(--title-top, 0px) - 48px);
 	padding: 4px 16px;
 	overflow-y: auto;
 	border: 1.5px solid var(--line-strong);
@@ -772,6 +844,7 @@ kbd.down {
 	display: none;
 }
 
+.select-wrap::after,
 .pop-summary::after {
 	content: "";
 	width: 6px;
@@ -797,20 +870,41 @@ kbd.down {
 	font-size: 13px;
 }
 
+.select-wrap {
+	position: relative;
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+}
+
+.select-wrap::after {
+	position: absolute;
+	right: 13px;
+	margin-top: -3px;
+	pointer-events: none;
+}
+
 .select {
 	height: 32px;
 	margin: 0;
-	padding: 0 8px;
-	border: 1.5px solid var(--muted);
+	padding: 0 32px 0 12px;
+	border: 0;
 	border-radius: 10px;
-	background: var(--paper);
+	background: var(--wash);
 	color: var(--ink);
 	font: inherit;
 	font-size: 14px;
 	line-height: 1.25;
+	appearance: none;
+	-webkit-appearance: none;
 }
 
-.select:disabled {
+.select:hover:not(:disabled) {
+	background: var(--line);
+	color: var(--ink);
+}
+
+.select-wrap:has(:disabled) {
 	opacity: 0.5;
 }
 
@@ -896,24 +990,6 @@ kbd.down {
 	margin-inline: -4px calc(-1 * (var(--scrollbar) + var(--scrollbar-gap)));
 	padding-inline: 4px var(--scrollbar-gap);
 	scrollbar-gutter: stable;
-}
-
-:is(.clean-views, .keys-list)::-webkit-scrollbar {
-	width: var(--scrollbar);
-}
-
-:is(.clean-views, .keys-list)::-webkit-scrollbar-track {
-	background: transparent;
-}
-
-:is(.clean-views, .keys-list)::-webkit-scrollbar-thumb {
-	border: 3px solid transparent;
-	border-radius: var(--scrollbar);
-	background: var(--line-strong) padding-box;
-}
-
-:is(.clean-views, .keys-list)::-webkit-scrollbar-thumb:hover {
-	background-color: var(--muted);
 }
 
 .clean-list {
@@ -1616,10 +1692,6 @@ kbd.down {
 	font-weight: 600;
 }
 
-.setup-step h1 {
-	white-space: nowrap;
-}
-
 .setup-step :is(.row-label, .setup-close) {
 	overflow: hidden;
 	white-space: nowrap;
@@ -1871,43 +1943,6 @@ kbd.down {
 	width: 0;
 	height: 0;
 	overflow: hidden;
-}
-
-/* Home's sub-pages: a way back above the title. */
-.back {
-	display: inline-flex;
-	align-self: flex-start;
-	align-items: center;
-	gap: 4px;
-	min-height: 32px;
-	margin: 0 0 4px -8px;
-	padding: 0 10px 0 2px;
-	border: 0;
-	border-radius: 8px;
-	background: transparent;
-	color: var(--muted);
-	font: inherit;
-	font-size: 14px;
-	font-weight: 600;
-	line-height: 1.25;
-	transition:
-		background-color var(--fast) var(--ease),
-		color var(--fast) var(--ease);
-}
-
-.back:hover {
-	background: var(--wash);
-	color: var(--ink);
-}
-
-/* At the very top of a scrolling page, an outside ring would be clipped. */
-.back:focus-visible {
-	outline-offset: -2px;
-}
-
-/* A title with no status line under it. */
-.head-plain {
-	margin-bottom: 16px;
 }
 
 /* A status that only takes room when there's something to say. */

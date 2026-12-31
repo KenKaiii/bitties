@@ -877,8 +877,8 @@ function setupPrefs(): BittiesHandlers["onPrefs"] {
 // Every dictation language picker (Dictation tab and setup), kept in step with the saved choice.
 function setupLanguages() {
 	const pickers = Array.from(document.querySelectorAll<HTMLSelectElement>("select[data-language]"));
-	const descs = Array.from(document.querySelectorAll<HTMLElement>("[data-language-desc]"));
-	const plainDesc = new Map(descs.map((desc) => [desc, desc.textContent ?? ""]));
+	const setupDesc = document.getElementById("setup-language-desc");
+	const plainDesc = setupDesc?.textContent ?? "";
 	let saved: string | null = null;
 	let offered = "";
 	let info: Languages | null = null;
@@ -903,14 +903,8 @@ function setupLanguages() {
 			if (picker.selectedIndex < 0) picker.value = "";
 			picker.disabled = saved === null || info === null;
 		}
-		// "Same as Mac" names the Mac's language underneath, so the picker itself stays short.
 		const system = info?.languages.find((language) => language.id === info?.system)?.name;
-		for (const desc of descs) {
-			// Setup's row is narrower, so it names just the language.
-			const nameOnly = desc.getAttribute("data-language-desc") === "name";
-			if (!saved && system) desc.textContent = nameOnly ? system : `${system}, from your Mac`;
-			else desc.textContent = plainDesc.get(desc) ?? "";
-		}
+		if (setupDesc) setupDesc.textContent = !saved && system ? system : plainDesc;
 	};
 
 	for (const picker of pickers) {
@@ -993,6 +987,14 @@ function setupStyleKit(): BittiesHandlers["onStyleKit"] {
 		fonts.hidden = kit.fonts.length === 0;
 	};
 }
+
+// WebKit can keep a native picker's focus ring after its menu is dismissed with the mouse.
+document.addEventListener("pointerdown", () =>
+	document.documentElement.setAttribute("data-pointer", ""),
+);
+document.addEventListener("keydown", () =>
+	document.documentElement.removeAttribute("data-pointer"),
+);
 
 applyPlatform();
 setupCaptureMore();

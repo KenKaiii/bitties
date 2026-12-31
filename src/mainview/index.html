@@ -171,12 +171,14 @@
                         <span class="setup-bitty" data-bitty="hum"></span>
                         <label class="row-text" for="setup-language">
                             <span class="row-label">Your language</span>
-                            <span class="row-desc" data-language-desc="name">Apple may download speech data for this language</span>
+                            <span class="row-desc" id="setup-language-desc">Apple may download speech data for this language</span>
                         </label>
                         <span class="setup-act">
-                            <select class="select select-language" id="setup-language" data-language disabled>
-                                <option value="">Same as Mac</option>
-                            </select>
+                            <span class="select-wrap">
+                                <select class="select select-language" id="setup-language" data-language disabled>
+                                    <option value="">Same as Mac</option>
+                                </select>
+                            </span>
                         </span>
                     </li>
                     <li class="setup-row" data-row="speech">
@@ -301,7 +303,7 @@
         <section class="panel panel-scroll" role="tabpanel" id="panel-home" aria-labelledby="tab-home">
             <header class="head">
                 <h1>Home</h1>
-                <p class="status" id="utilities-status" role="status" aria-live="polite" data-idle="All good"></p>
+                <p class="status" id="utilities-status" role="status" aria-live="polite"></p>
             </header>
 
             <div class="needs" id="home-needs">
@@ -374,8 +376,8 @@
         </section>
 
         <section class="panel panel-scroll" id="panel-switches" data-parent="panel-home" aria-labelledby="switches-title" hidden>
-            <button class="back" type="button" data-back><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>Home</button>
-            <header class="head head-plain">
+            <button class="icon-button back" type="button" data-back aria-label="Back to Home" title="Back to Home"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg></button>
+            <header class="head">
                 <h1 id="switches-title">All switches</h1>
             </header>
 
@@ -385,13 +387,15 @@
                         <span class="row-label">Keep awake for</span>
                         <span class="row-desc" id="keep-awake-desc">While Bitties is open</span>
                     </label>
-                    <select class="select" id="keep-awake-mode" aria-describedby="keep-awake-desc" disabled>
-                        <option value="always">Until I turn it off</option>
-                        <option value="30m">30 minutes</option>
-                        <option value="1h">1 hour</option>
-                        <option value="2h">2 hours</option>
-                        <option value="agents">While agents work</option>
-                    </select>
+                    <span class="select-wrap">
+                        <select class="select" id="keep-awake-mode" aria-describedby="keep-awake-desc" disabled>
+                            <option value="always">Until I turn it off</option>
+                            <option value="30m">30 minutes</option>
+                            <option value="1h">1 hour</option>
+                            <option value="2h">2 hours</option>
+                            <option value="agents">While agents work</option>
+                        </select>
+                    </span>
                 </li>
                 <li>
                     <label class="row">
@@ -450,8 +454,8 @@
         </section>
 
         <section class="panel panel-scroll" id="panel-clipboard" data-parent="panel-home" aria-labelledby="clipboard-title" hidden>
-            <button class="back" type="button" data-back><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>Home</button>
-            <header class="head head-plain">
+            <button class="icon-button back" type="button" data-back aria-label="Back to Home" title="Back to Home"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg></button>
+            <header class="head">
                 <h1 id="clipboard-title">Copy and paste</h1>
             </header>
 
@@ -509,8 +513,8 @@
         </section>
 
         <section class="panel panel-scroll" id="panel-sound" data-parent="panel-home" aria-labelledby="sound-title" hidden>
-            <button class="back" type="button" data-back><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>Home</button>
-            <header class="head head-plain">
+            <button class="icon-button back" type="button" data-back aria-label="Back to Home" title="Back to Home"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg></button>
+            <header class="head">
                 <h1 id="sound-title">Sound levels</h1>
             </header>
 
@@ -523,7 +527,7 @@
         </section>
 
         <section class="panel panel-keys" id="panel-keys" data-parent="panel-home" aria-labelledby="keys-title" hidden>
-            <button class="back" type="button" data-back><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>Home</button>
+            <button class="icon-button back" type="button" data-back aria-label="Back to Home" title="Back to Home"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg></button>
             <header class="head">
                 <h1 id="keys-title">Saved keys</h1>
                 <p class="status" id="keys-status" role="status" aria-live="polite" data-idle="Stored in your system key store"></p>
@@ -582,7 +586,7 @@
         </section>
 
         <section class="panel panel-scroll" role="tabpanel" id="panel-screenshot" aria-labelledby="tab-screenshot" hidden>
-            <header class="head head-bar">
+            <header class="head">
                 <h1>Capture</h1>
                 <div class="more-wrap">
                     <button class="icon-button" type="button" id="capture-more-button" aria-label="More" aria-expanded="false" aria-controls="capture-more">
@@ -676,7 +680,7 @@
         </section>
 
         <section class="panel panel-scroll" role="tabpanel" id="panel-dictation" aria-labelledby="tab-dictation" hidden>
-            <header class="head head-plain">
+            <header class="head">
                 <h1>Talk</h1>
             </header>
 
@@ -705,11 +709,12 @@
                 <li class="row" data-mac-only>
                     <label class="row-text" for="dictation-language">
                         <span class="row-label">Language</span>
-                        <span class="row-desc" data-language-desc>What you'll speak</span>
                     </label>
-                    <select class="select select-language" id="dictation-language" data-language disabled>
-                        <option value="">Same as Mac</option>
-                    </select>
+                    <span class="select-wrap">
+                        <select class="select select-language" id="dictation-language" data-language disabled>
+                            <option value="">Same as Mac</option>
+                        </select>
+                    </span>
                 </li>
             </ul>
             <p class="hint tidy-note" id="tidy-note" hidden></p>
@@ -723,7 +728,7 @@
         </section>
 
         <section class="panel panel-clean" role="tabpanel" id="panel-clean" aria-labelledby="tab-clean" hidden>
-            <header class="head head-bar head-plain">
+            <header class="head">
                 <h1>Clean up</h1>
                 <div class="more-wrap">
                     <button class="icon-button" type="button" id="clean-more-button" aria-label="More" aria-expanded="false" aria-controls="clean-more">
@@ -739,11 +744,13 @@
                         </label>
                         <label class="pop-row">
                             <span class="row-label">Old files age</span>
-                            <select class="select" id="clean-days" disabled>
-                                <option value="30">1 month</option>
-                                <option value="90">3 months</option>
-                                <option value="180">6 months</option>
-                            </select>
+                            <span class="select-wrap">
+                                <select class="select" id="clean-days" disabled>
+                                    <option value="30">1 month</option>
+                                    <option value="90">3 months</option>
+                                    <option value="180">6 months</option>
+                                </select>
+                            </span>
                         </label>
                         <details class="pop-more" id="protected-box">
                             <summary class="pop-summary">Protected <span class="pop-count" id="protected-count"></span></summary>
